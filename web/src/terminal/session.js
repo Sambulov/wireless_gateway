@@ -39,7 +39,6 @@ class TerminalSession {
         this.socket = null;
         this.isConnected = false;
         this.isRegistered = false;
-        this.closing = false;
         this.packetCount = 0;
         this.subscriptionSid = null;     /* подписка на приём порта */
         this.configSid = null;           /* подписка на настройки порта */
@@ -66,6 +65,8 @@ class TerminalSession {
         this.RECONNECT_STEPS_MS = [1000, 2000, 5000, 10000, 20000];
         this.reconnectAttempt = 0;
         this.keepAliveTimer = null;
+        this.keepAliveTimeout = null;
+        this.reconnectTimer = null;
         this.keepAlivePending = false;
         this.resubscribeTimer = null;
         this.wantConnected = false;
@@ -92,10 +93,13 @@ class TerminalSession {
 
     /* ── действия пользователя ───────────────────────────────────────────── */
 
-    /* Кнопка подключения: подключиться или отключиться */
+    /* Кнопка подключения: подключиться или отключиться. Пока идёт попытка
+     * или ждём переподключения — тоже «отключиться»: иначе остановить
+     * повторы нечем. */
     toggleConnect(url) {
-        if (this.isConnected) {
+        if (this.isConnected || this.socket || this.reconnecting) {
             this.wantConnected = false;
+            this.cancelReconnect();
             this.disconnect('отключено пользователем');
         } else {
             this.wantConnected = true;
@@ -180,22 +184,24 @@ class TerminalSession {
 
     /* ── подключение ─────────────────────────────────────────────────────── */
 
-    /* Признак жизни: раз в KEEPALIVE_MS спрашиваем sys.info. Ответ приходит —
-     * сессия жива; нет ответа за KEEPALIVE_TIMEOUT_MS — считаем связь мёртвой
-     * (полуоткрытый сокет после сна ПК так и выглядит) и переподключаемся. */
+    /* Признак жизни: раз в KEEPALIVE_MS спрашиваем sys.info. Нет ответа за
+     * KEEPALIVE_TIMEOUT_MS — связь мёртвая (полуоткрытый сокет после сна ПК
+     * так и выглядит), переподключаемся. */
     startKeepAlive() {
         this.stopKeepAlive();
         this.keepAliveTimer = this.timers.setInterval(() => {
-            if (!this.socketOpen()) return;
-            if (this.keepAlivePending) {
-                this.setState('связь не отвечает', 'err');
-                this.reconnect();
-                return;
-            }
+            if (!this.socketOpen() || this.keepAlivePending) return;
             this.keepAlivePending = true;
             this.send({ FID: 'sys.info', SID: this.newSid() });
-            this.timers.setTimeout(() => { this.keepAlivePending = false; }, this.KEEPALIVE_TIMEOUT_MS);
+            this.keepAliveTimeout = this.timers.setTimeout(() => {
+                this.reconnect('связь не отвечает, переподключаюсь');
+            }, this.KEEPALIVE_TIMEOUT_MS);
         }, this.KEEPALIVE_MS);
+    }
+
+    keepAliveAnswered() {
+        this.keepAlivePending = false;
+        this.timers.clearTimeout(this.keepAliveTimeout);
     }
 
     stopKeepAlive() {
@@ -203,35 +209,51 @@ class TerminalSession {
             this.timers.clearInterval(this.keepAliveTimer);
             this.keepAliveTimer = null;
         }
-        this.keepAlivePending = false;
+        this.keepAliveAnswered();
     }
 
-    /* Переподключение после сна ПК или потери сети: страница сама возвращает
-     * сессию, пользователю не надо жать кнопку. */
-    reconnect() {
+    /* Пауза растёт с каждой попыткой и сбрасывается, только когда прибор
+     * подтвердил подписку: прибор, который принимает соединение и тут же
+     * закрывает, иначе получал бы попытку каждую секунду. */
+    reconnect(reason = 'связь пропала, переподключаюсь') {
         if (this.reconnecting || !this.wantConnected) return;
         this.reconnecting = true;
-        this.disconnect('связь пропала, переподключаюсь');
+        this.disconnect(reason);
+        this.view.setConnectButton(true);
         this.wantConnected = true;
         const step = Math.min(this.reconnectAttempt, this.RECONNECT_STEPS_MS.length - 1);
         const delay = this.RECONNECT_STEPS_MS[step];
         this.reconnectAttempt++;
-        this.timers.setTimeout(() => {
+        this.reconnectTimer = this.timers.setTimeout(() => {
             this.reconnecting = false;
-            if (this.wantConnected && !this.isConnected) this.connect(this.url);
+            if (this.wantConnected && !this.socket) this.connect(this.url);
         }, delay);
     }
 
+    cancelReconnect() {
+        this.timers.clearTimeout(this.reconnectTimer);
+        this.reconnecting = false;
+        this.reconnectAttempt = 0;
+    }
+
+    /* События приходят только от текущего сокета: закрытие сокета, который
+     * мы уже бросили (disconnect), не должно трогать новый сеанс. */
     connect(url) {
         this.url = url;
         this.setState('подключаемся…', '');
         this.view.setCfgState('');
+        this.timers.clearTimeout(this.reconnectTimer);
+        this.reconnecting = false;
+        this.rx = RxFrame.decoder();
+        let sock = null;
+        const current = () => sock !== null && this.socket === sock;
         try {
-            this.socket = this.openSocket(url, {
-                onOpen: () => this.onOpen(),
-                onMessage: (text) => this.handleMessage(text),
-                onClose: (code, reason) => this.onClose(code, reason),
+            sock = this.openSocket(url, {
+                onOpen: () => { if (current()) this.onOpen(); },
+                onMessage: (text) => { if (current()) this.handleMessage(text); },
+                onClose: (code, reason) => { if (current()) this.onClose(code, reason); },
             });
+            this.socket = sock;
         } catch (error) {
             this.setState('ошибка подключения', 'err');
         }
@@ -239,7 +261,6 @@ class TerminalSession {
 
     onOpen() {
         this.isConnected = true;
-        this.reconnectAttempt = 0;   /* связь есть — пауза минимальная */
         this.setState('подключено', 'ok');
         this.view.setSettingsEnabled(false);
 
@@ -253,29 +274,25 @@ class TerminalSession {
         this.startKeepAlive();
     }
 
+    /* Сокет закрылся не по нашей воле. Сеанс был или мы уже переподключались —
+     * возвращаем его сами; первая неудачная попытка пользователя — нет. */
     onClose(code, reason) {
         const wasConnected = this.isConnected;
-        this.isConnected = false;
-        this.isRegistered = false;
-        this.subscriptionSid = null;
-        this.configSid = null;
-        this.tx.clear();
-        this.view.setSettingsEnabled(true);
-        this.view.setConnectButton(false);
-        if (this.closing) {          /* причину уже написали в disconnect() */
-            this.closing = false;
-        } else if (wasConnected) {
-            /* Код 1006 — «связь пропала без закрытия»: так выглядит и уход ПК
-             * в сон, и потеря Wi-Fi. Остальные коды присылает прибор, и по ним
-             * видно, закрыл он сессию или нет. */
-            const why = code === 1006 ? 'связь пропала (сон ПК/сеть)'
-                                      : `закрыто прибором (код ${code})`;
-            this.setState(`отключено: ${why}`, 'err');
-            this.log.warn('WebSocket закрыт:', code, reason || '');
-        } else {
-            this.setState('отключено', '');
+        const retrying = this.reconnectAttempt > 0;
+        this.socket = null;
+        this.disconnect(null);
+        if (!wasConnected) {
+            if (this.wantConnected && retrying) this.reconnect();
+            else this.setState('отключено', '');
+            return;
         }
-        this.stopKeepAlive();
+        /* Код 1006 — «связь пропала без закрытия»: так выглядит и уход ПК
+         * в сон, и потеря Wi-Fi. Остальные коды присылает прибор. */
+        const why = code === 1006 ? 'связь пропала (сон ПК/сеть)'
+                                  : `закрыто прибором (код ${code})`;
+        this.log.warn('WebSocket закрыт:', code, reason || '');
+        if (this.wantConnected) this.reconnect(`отключено: ${why}, переподключаюсь`);
+        else this.setState(`отключено: ${why}`, 'err');
     }
 
     applyConfig(cfg) {
@@ -301,7 +318,9 @@ class TerminalSession {
      * настройки меняет кто-то другой. Редкий период — страховка. */
     subscribeConfig() {
         this.configSid = this.newSid();
-        this.send({ FID: this.fid('config'), SID: this.configSid, ARG: { RDL: 2000 } });
+        /* Подписка у config — кадр БЕЗ ARG: ARG без настроек прибор понимает
+         * как «применить ничего» и завершает вызов (apih_uart.c). */
+        this.send({ FID: this.fid('config'), SID: this.configSid });
     }
 
     /* Отписка — повтор кадра с тем же SID без ARG (§1.3, §3.5). */
@@ -310,10 +329,8 @@ class TerminalSession {
         this.send({ FID: fid, SID: sid });
     }
 
+    /* reason === null — состояние не трогать (его напишет вызывающий). */
     disconnect(reason) {
-        /* Причину отключения пишем мы, а не обработчик закрытия: иначе оно
-         * затрёт её своим «связь оборвана». */
-        this.closing = true;
         this.stopKeepAlive();
         this.timers.clearTimeout(this.resubscribeTimer);
         this.sendDelete(this.fid('rx'), this.subscriptionSid);
@@ -326,9 +343,10 @@ class TerminalSession {
         this.isRegistered = false;
         this.subscriptionSid = null;
         this.configSid = null;
+        this.tx.clear();
         this.view.setSettingsEnabled(true);
         this.view.setConnectButton(false);
-        this.setState(reason || 'отключено', reason ? 'err' : '');
+        if (reason !== null) this.setState(reason || 'отключено', reason ? 'err' : '');
     }
 
     /* ── приём ───────────────────────────────────────────────────────────── */
@@ -338,6 +356,11 @@ class TerminalSession {
             const packet = JSON.parse(data);
             this.packetCount++;
             this.view.setStats(this.packetCount);
+
+            if (packet.FID === 'sys.info') {
+                this.keepAliveAnswered();
+                return;
+            }
 
             /* Настройки порта: ответ на наше применение, ответ на переспрос
              * подписки или рассылка при чужом вмешательстве — всё приходит одним
@@ -353,6 +376,7 @@ class TerminalSession {
                 if (packet.STA !== undefined) {
                     if (packet.STA === STA_EXECUTING) {
                         this.isRegistered = true;
+                        this.reconnectAttempt = 0;
                         this.timers.clearTimeout(this.resubscribeTimer);
                         this.view.setConnectButton(true);
                     }
@@ -410,7 +434,7 @@ class TerminalSession {
     processRx(arg) {
         for (const b64 of RxFrame.chunks(arg)) {
             try {
-                this.view.write(RxFrame.decode(b64));
+                this.view.write(this.rx.decode(b64));
             } catch (error) {
                 console.error('Ошибка декодирования Base64:', error);
             }

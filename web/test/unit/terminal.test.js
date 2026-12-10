@@ -184,11 +184,11 @@ test('настройки без сеанса — только показать',
     assert.equal(view.cfgState, '4800 бод, 7N2, дуплекс');
 });
 
-test('обрыв: 1006 — «связь пропала», код прибора — «закрыто прибором»', () => {
+test('обрыв: 1006 — «связь пропала», код прибора — «закрыто прибором», и переподключение', () => {
     let m = makeSession(); m.connect().sock.drop(1006);
-    assert.equal(m.view.state.text, 'отключено: связь пропала (сон ПК/сеть)');
+    assert.equal(m.view.state.text, 'отключено: связь пропала (сон ПК/сеть), переподключаюсь');
     m = makeSession(); m.connect().sock.drop(1001);
-    assert.equal(m.view.state.text, 'отключено: закрыто прибором (код 1001)');
+    assert.equal(m.view.state.text, 'отключено: закрыто прибором (код 1001), переподключаюсь');
 });
 
 test('переподписка на приём через 3 с, если подтверждения нет', () => {
@@ -291,37 +291,150 @@ test('признак жизни — sys.info раз в 20 с', () => {
     assert.ok(ka && !('ARG' in ka));
 });
 
-test('известная ошибка: обрыв не возвращает сеанс сам', { todo: 'onclose не зовёт reconnect()' }, () => {
+test('после обрыва сеанс возвращается сам через 1 с', () => {
     const { connect, sockets, clock } = makeSession();
     connect().sock.drop(1006);
     clock.advance(1500);
     assert.equal(sockets.all.length, 2);
 });
 
-test('известная ошибка: молчащая связь не распознаётся', { todo: 'keepAlivePending сбрасывает таймер, а не ответ' }, () => {
-    const { connect, sockets, clock } = makeSession();
+test('молчащая связь: нет ответа sys.info за 5 с — переподключение', () => {
+    const { connect, sockets, clock, view } = makeSession();
     connect();
-    clock.advance(40000 + 1500);
+    clock.advance(25000);
+    assert.equal(view.state.text, 'связь не отвечает, переподключаюсь');
+    clock.advance(1000);
     assert.equal(sockets.all.length, 2);
 });
 
-test('известная ошибка: подписка на настройки уходит с ARG', { todo: 'прошивка считает подпиской кадр без ARG' }, () => {
+test('ответ sys.info держит сеанс', () => {
+    const { connect, s, sockets, clock } = makeSession();
+    const { sock } = connect();
+    for (let i = 0; i < 3; i++) {
+        clock.advance(20000);
+        const ka = sock.take('sys.info');
+        sock.recv({ FID: 'sys.info', SID: '0x' + ka.SID.toString(16), ARG: { STA: '0x00000000' } });
+    }
+    clock.advance(10000);
+    assert.equal(sockets.all.length, 1);
+    assert.equal(s.isConnected, true);
+});
+
+test('подписка на настройки — кадр без ARG (как ждёт прошивка)', () => {
     const { connect } = makeSession();
     const { sub } = connect();
     assert.ok(!('ARG' in sub));
 });
 
-test('известная ошибка: после восстановления по online залипает closing', { todo: 'disconnect() ставит closing, а close() закрытого сокета onClose не шлёт' }, () => {
+test('второй обрыв после восстановления виден в подвале (флаг не залипает)', () => {
     const { connect, s, sockets, clock, view } = makeSession();
     connect().sock.drop(1006);
-    s.onOnline();                                    // сеанс возвращает online
+    s.onOnline();
     clock.advance(1000);
     sockets.last.doOpen();
-    sockets.last.drop(1006);                         // новый сеанс оборвался
-    assert.equal(view.state.text, 'отключено: связь пропала (сон ПК/сеть)');
+    sockets.last.drop(1006);
+    assert.equal(view.state.text, 'отключено: связь пропала (сон ПК/сеть), переподключаюсь');
+    assert.equal(s.isConnected, false);
 });
 
-test('известная ошибка: символ UTF-8, разрезанный между кадрами, портится', { todo: 'декодирование по кускам' }, () => {
+test('закрытие брошенного сокета не трогает новый сеанс', () => {
+    const { connect, s, sockets, clock } = makeSession();
+    const { sock: old } = connect();
+    s.onOnline();                                    // переподключение: старый сокет брошен
+    clock.advance(1000);
+    sockets.last.doOpen();
+    old.h.onClose(1006, '');                         // запоздалое закрытие старого
+    old.h.onMessage(JSON.stringify({ FID: 'uart2.rx', ARG: { RX: b64('old') } }));
+    assert.equal(s.isConnected, true);
+    assert.equal(s.socket, sockets.last);
+});
+
+test('первая неудачная попытка пользователя — не повторяется сама', () => {
+    const { s, sockets, clock, view } = makeSession();
+    s.toggleConnect('ws://gw/api');
+    sockets.last.drop(1006);                         // не открылся
+    assert.equal(view.state.text, 'отключено');
+    clock.advance(60000);
+    assert.equal(sockets.all.length, 1);
+});
+
+test('неудачные переподключения — пауза 1, 2, 5 с, после открытия снова 1 с', () => {
+    const { connect, sockets, clock } = makeSession();
+    connect().sock.drop(1006);
+    clock.advance(1000);  sockets.last.drop(1006);   // попытка 1 не удалась
+    clock.advance(1999);  assert.equal(sockets.all.length, 2);
+    clock.advance(1);     assert.equal(sockets.all.length, 3);
+    sockets.last.drop(1006);                         // попытка 2 не удалась
+    clock.advance(4999);  assert.equal(sockets.all.length, 3);
+    clock.advance(1);     assert.equal(sockets.all.length, 4);
+    sockets.last.doOpen();
+    sockets.last.recv({ FID: 'uart2.rx', SID: '0x9', STA: '0x00000001' });
+    sockets.last.drop(1006);
+    clock.advance(1000);  assert.equal(sockets.all.length, 5);
+});
+
+test('прибор принимает и сразу закрывает — пауза всё равно растёт', () => {
+    const { connect, sockets, clock } = makeSession();
+    connect().sock.drop(1006);
+    clock.advance(1000);
+    sockets.last.doOpen(); sockets.last.drop(1006);  // открылся, подписку не подтвердил
+    clock.advance(1999);  assert.equal(sockets.all.length, 2);
+    clock.advance(1);     assert.equal(sockets.all.length, 3);
+});
+
+test('пока ждём переподключения, кнопка — «отключиться» и останавливает повторы', () => {
+    const { connect, s, sockets, clock, view } = makeSession();
+    connect().sock.drop(1006);
+    assert.equal(view.connected, true);
+    s.toggleConnect('ws://gw/api');
+    assert.equal(view.state.text, 'отключено пользователем');
+    assert.equal(view.connected, false);
+    clock.advance(60000);
+    assert.equal(sockets.all.length, 1);
+});
+
+test('остановка во время попытки переподключения закрывает её и не повторяет', () => {
+    const { connect, s, sockets, clock } = makeSession();
+    connect().sock.drop(1006);
+    clock.advance(1000);                             // попытка 2 подключается
+    const attempt = sockets.last;
+    s.toggleConnect('ws://gw/api');
+    assert.equal(attempt.closed, true);
+    clock.advance(60000);
+    assert.equal(sockets.all.length, 2);
+});
+
+test('повторный клик во время подключения не открывает второй сокет', () => {
+    const { s, sockets } = makeSession();
+    s.toggleConnect('ws://gw/api');
+    s.toggleConnect('ws://gw/api');
+    assert.equal(sockets.all.length, 1);
+    assert.equal(sockets.last.closed, true);
+});
+
+test('после отключения пользователем признак жизни не срабатывает', () => {
+    const { connect, s, sockets, clock } = makeSession();
+    connect();
+    clock.advance(20000);                            // sys.info ушёл, ответа ждём
+    s.toggleConnect('ws://gw/api');
+    clock.advance(60000);
+    assert.equal(sockets.all.length, 1);
+    assert.equal(s.wantConnected, false);
+});
+
+test('недособранный символ старого сеанса не попадает в новый', () => {
+    const { connect, s, view } = makeSession();
+    const { sock } = connect();
+    const bytes = Buffer.from('ж', 'utf8');
+    sock.recv({ FID: 'uart2.rx', ARG: { RX: bytes.subarray(0, 1).toString('base64') } });
+    s.toggleConnect('ws://gw/api');
+    const { sock: next } = connect();
+    view.screen = '';
+    next.recv({ FID: 'uart2.rx', ARG: { RX: b64('ok') } });
+    assert.equal(view.screen, 'ok');
+});
+
+test('символ UTF-8, разрезанный между кадрами, собирается', () => {
     const { connect, view } = makeSession();
     const { sock } = connect();
     const bytes = Buffer.from('я', 'utf8');             // d1 8f

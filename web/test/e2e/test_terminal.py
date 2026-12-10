@@ -19,6 +19,7 @@ FLASH = pathlib.Path(__file__).resolve().parents[3] / "main" / "flash_data"
 DEVICE_CNF = {"BR": 115200, "WL": 1, "PAR": 0, "SB": 1, "MODE": 0, "IDLE_CH": 4}
 SELECTS = ["port-sel", "mode-sel", "baud-sel", "bits-sel", "par-sel", "stop-sel"]
 BUTTON_IS = "document.getElementById('connect-btn').textContent === '{}'"
+STATUS_HAS = "document.getElementById('status-text').textContent.includes('{}')"
 
 
 def b64(s):
@@ -125,8 +126,6 @@ async def test_connect_applies_ui_settings_then_subscribes(page, gw):
     assert await page.text_content("#cfg-state") == "115200 бод, 8N1, дуплекс"
 
 
-@pytest.mark.xfail(strict=True, reason="подписка на настройки уходит с ARG {RDL:2000}, а для "
-                   "прошивки подписка — кадр БЕЗ ARG: на приборе чужая смена не видна")
 async def test_subscribes_to_config_changes(page, gw):
     await open_terminal(page, gw.url("terminal/"))
     _, _, sub = await connect(page, gw)
@@ -277,16 +276,17 @@ async def test_link_loss_reported(page, gw):
     await open_terminal(page, gw.url("terminal/"))
     await connect(page, gw)
     await gw.drop()
-    await page.wait_for_function(BUTTON_IS.format("Подключиться"))
-    assert await status(page) == "отключено: связь пропала (сон ПК/сеть)"
+    await page.wait_for_function(STATUS_HAS.format("отключено"))
+    assert await status(page) == "отключено: связь пропала (сон ПК/сеть), переподключаюсь"
+    assert await page.text_content("#connect-btn") == "Отключиться"
 
 
 async def test_device_close_reported_with_code(page, gw):
     await open_terminal(page, gw.url("terminal/"))
     await connect(page, gw)
     await gw.close(code=1001)
-    await page.wait_for_function(BUTTON_IS.format("Подключиться"))
-    assert await status(page) == "отключено: закрыто прибором (код 1001)"
+    await page.wait_for_function(STATUS_HAS.format("отключено"))
+    assert await status(page) == "отключено: закрыто прибором (код 1001), переподключаюсь"
 
 
 async def test_keepalive_asks_sys_info(page, gw):
@@ -297,28 +297,22 @@ async def test_keepalive_asks_sys_info(page, gw):
     assert not ka.has_arg
 
 
-@pytest.mark.xfail(strict=True, reason="onclose не вызывает reconnect(): после обрыва "
-                   "сеанс возвращают только события online/visibilitychange")
 async def test_link_loss_reconnects_by_itself(page, gw):
     await open_terminal(page, gw.url("terminal/"), clock=True)
     await connect(page, gw)
     first = gw.connections[-1].id
     await gw.drop()
-    await page.wait_for_function(BUTTON_IS.format("Подключиться"))
+    await page.wait_for_function(STATUS_HAS.format("переподключаюсь"))
     await page.clock.fast_forward(1500)             # первая пауза переподключения — 1 с
     await gw.expect_connect(after=first, timeout=2)
 
 
-@pytest.mark.xfail(strict=True, reason="keepAlivePending сбрасывается таймером через 5 с, "
-                   "а не ответом sys.info: молчащая связь не распознаётся никогда")
 async def test_silent_link_detected_by_keepalive(page, gw):
-    # run_for, а не fast_forward: fast_forward срабатывает каждым таймером не
-    # больше раза и путает порядок «сброс через 5 с» / «следующий такт»
     await open_terminal(page, gw.url("terminal/"), clock=True)
     await connect(page, gw)
     first = gw.connections[-1].id
     await page.clock.run_for(20_000)
     await gw.expect("sys.info")                     # не отвечаем: связь «молчит»
-    await page.clock.run_for(20_000)                # следующий такт видит: ответа не было
+    await page.clock.run_for(5_000)                 # ответа нет за 5 с
     await page.clock.run_for(1_500)                 # пауза переподключения — 1 с
     await gw.expect_connect(after=first, timeout=2)

@@ -14,15 +14,26 @@ const RxFrame = (() => {
         return raw.split(/[#~]/).filter(s => s.length > 0);
     }
 
-    /* Кусок base64 → текст (UTF-8). Битый base64 — исключение. */
-    function decode(b64) {
+    function bytesOf(b64) {
         const bin = atob(b64);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        return new TextDecoder().decode(bytes);
+        return bytes;
     }
 
-    return { chunks, decode };
+    /* Кусок base64 → текст (UTF-8). Битый base64 — исключение. */
+    function decode(b64) {
+        return new TextDecoder().decode(bytesOf(b64));
+    }
+
+    /* Декодер потока: символ UTF-8, разрезанный между кадрами, собирается из
+     * кусков, а не превращается в два «�». Один на сеанс. */
+    function decoder() {
+        const td = new TextDecoder();
+        return { decode: (b64) => td.decode(bytesOf(b64), { stream: true }) };
+    }
+
+    return { chunks, decode, decoder };
 })();
 
 if (typeof module !== 'undefined') module.exports = { RxFrame };   // @build-strip
