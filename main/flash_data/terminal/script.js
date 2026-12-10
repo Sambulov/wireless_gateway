@@ -332,8 +332,23 @@ class ESP32Terminal {
 
     async connect() {
         /* Адрес не спрашиваем: страница открыта с прибора, значит и WebSocket
-         * на нём же (порт 81 — CONFIG_WEB_SOCKET_SERVER_PORT). */
-        const url = `ws://${location.hostname}:81/api`;
+         * на нём же (порт 81 — CONFIG_WEB_SOCKET_SERVER_PORT; под QEMU страница
+         * на 8080, WebSocket проброшен на 8081). ?gw=ws://… — шлюз задан явно:
+         * так страницу открывают на поддельном шлюзе (web/gw). Принимается
+         * только тот же хост, что у страницы, или loopback: иначе ссылка
+         * ?gw=ws://чужой/… уводила бы всё набранное на чужой сервер. */
+        const wsPort = (location.port === '8080') ? 8081 : 81;
+        let url = `ws://${location.hostname}:${wsPort}/api`;
+        const gw = new URLSearchParams(location.search).get('gw');
+        if (gw) {
+            try {
+                const u = new URL(gw);
+                const local = ['127.0.0.1', 'localhost', '[::1]'];
+                if ((u.protocol === 'ws:' || u.protocol === 'wss:')
+                    && (u.hostname === location.hostname || local.includes(u.hostname)))
+                    url = gw;
+            } catch (e) { /* не адрес — остаёмся на приборе */ }
+        }
 
         this.setState('подключаемся…', '');
         this.setCfgState('');
