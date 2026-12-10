@@ -193,6 +193,16 @@ class TestGateway:
         for c in ([conn] if conn else list(self.connections)):
             await c.send(fid, sid, arg=arg, sta=sta)
 
+    async def push_raw(self, text, conn=None):
+        """Текст странице как есть, без кодирования: битый JSON, чужие поля."""
+        for c in ([conn] if conn else list(self.connections)):
+            if not c.alive or c.ws.closed:
+                continue
+            try:
+                await c.ws.send_str(text)
+            except (ConnectionResetError, RuntimeError):
+                c.alive = False
+
     async def drop(self, conn=None):
         """Обрыв без закрытия WebSocket: браузер увидит код 1006. Соединение
         сразу выбывает из connections."""

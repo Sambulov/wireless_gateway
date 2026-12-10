@@ -30,6 +30,10 @@ uart0 — петля (что отправил, то и пришло), uart1 — 
 Неизвестные FID получают NO_HANDLER, как от прибора. Ключи: `--uart2 loop`, `--latency-ms 200`,
 `--drop 0.1`, `--host 0.0.0.0`.
 
+Фаззинг вместо прибора: `--uart2 fuzz [--fuzz-seed 3] [--fuzz-interval 0.5]` —
+прибора на порту нет, ответы Modbus и приём идут от генератора `gw/fuzz.py`,
+подписки и рассылки — как у прошивки. Тот же seed — та же последовательность.
+
 Страница находит шлюз так: `?gw=ws://…/api`, иначе страница на 8080 → WS на
 8081 (как под QEMU), иначе порт 81 (прибор).
 
@@ -54,3 +58,17 @@ assert not gw.errors                           # исключения маршр
 ```
 
 Время страницы — `page.clock` (Playwright): паузы в секунды не ждём наяву.
+
+Фаззинг в тесте (`test/e2e/test_fuzz_terminal.py`; `FUZZ_SEEDS=50` — больше
+прогонов, `FUZZ_SEED=7` — повторить упавший):
+
+```python
+sim = DeviceSim(gw, uart2="fuzz", fuzz_seed=seed).install()
+fz = Fuzz(seed)
+await sim.fuzz_rx(2)                           # передача от генератора на приём uart2
+await sim.uart_rx(2, b"bytes", "#")            # свои байты: '#' — конец передачи, '~' — потеря
+await sim.uart_rx_raw(2, fz.rx_text())         # строка RX как есть, в т.ч. битая
+await sim.foreign_config(2, fz.uart_config())  # настройки меняет «другой клиент»
+await gw.push_raw(fz.api_frame())              # кадр протокола, в т.ч. битый JSON
+sim.set_responder(1, lambda raw: b"...")       # свой ответ Modbus на кадр запроса
+```

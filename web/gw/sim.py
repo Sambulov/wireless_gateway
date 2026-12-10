@@ -25,6 +25,18 @@
   sys.info   минимальный ответ (признак жизни у страниц)
   echo       ARG обратно
 
+Порт "fuzz" — прибора нет, всё от генератора gw/fuzz.py: ответ Modbus — по
+кадру запроса, ответ на tx и приём (раз в fuzz_interval с) — случайные данные.
+
+Входы для фаззинга (тест или gw.serve подаёт, страница получает как от прибора):
+  uart_rx      байты «пришли на линию» → кадры uartN.rx: до 2048 байт данных,
+               '#' — конец передачи, '~' — потеря (apih_uart.c:500-542)
+  uart_rx_raw  готовая строка RX как есть — фаззинг самого формата
+  set_responder  ответ прибора Modbus по кадру запроса; что не пропустит
+               драйвер (mb_frame_accepted: длина, CRC, функция — ModBus.c:207,
+               :259), отбрасывается, по AWT странице — исключение 0x0B (:452)
+  foreign_config  настройки порта меняет «другой клиент» — рассылка
+
 Где сознательно проще прошивки: FN 1/2/5/6/15 — по учебнику Modbus, а не как
 pucModbusExtructFrameData (там RD — байты и переставленные байты, см. issues);
 тайминг линии — время кадра + 3,5 символа.
@@ -39,6 +51,7 @@ import random
 import struct
 
 from . import protocol
+from . import fuzz
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -47,6 +60,8 @@ MB_ERR_ARG, MB_ERR_START, MB_ERR_BUSY = 2, 3, 5
 MB_DEFAULT_AWT_MS = 500
 MB_AWT_MAX_MS = 60000
 MB_EXC_NO_RESPONSE = 0x0B          # ModbusGatewayTargetDeviceFailedtoRespond
+
+UART_RX_FRAME_DATA_MAX = 2048
 
 UART_DEFAULT = {"BR": 115200, "WL": 1, "PAR": 0, "SB": 1, "MODE": 0, "IDLE_CH": 4}
 UART_KEYS = ("BR", "WL", "PAR", "SB", "MODE", "IDLE_CH")
@@ -112,21 +127,58 @@ def mb_response_arg(resp: bytes, req: dict) -> dict:
     if fn & 0x80:
         out.update(CV=resp[2], ERR=1)
         return out
+    # Счётчик байт драйвер с длиной кадра не сверяет (_usParsePdu) и читает
+    # дальше конца кадра — на приборе там байты буфера, здесь нули (см. issues).
+    data = resp[3:] + bytes(max(0, resp[2] - len(resp) + 3))
     if fn in (3, 4):
         n = resp[2] // 2
-        out["RD"] = list(struct.unpack(">%dH" % n, resp[3:3 + 2 * n]))
+        out["RD"] = list(struct.unpack(">%dH" % n, data[:2 * n]))
     elif fn in (1, 2):
-        out["RD"] = [(b >> i) & 1 for b in resp[3:3 + resp[2]] for i in range(8)]
+        out["RD"] = [(b >> i) & 1 for b in data[:resp[2]] for i in range(8)]
     elif fn in (5, 6):
         out["RD"] = [struct.unpack(">H", resp[4:6])[0]]
     out["RC"] = len(out["RD"])
     return out
 
 
+MB_RESPONSE_FUNCS = {1, 2, 3, 4, 5, 6, 7, 0x0B, 0x0C, 0x0F, 0x10, 0x11, 0x14, 0x15}
+MB_RESPONSE_BASE = {5, 6, 0x0B, 0x0F, 0x10}     # адрес и количество: PDU ≥ 5 байт
+
+
+def mb_frame_accepted(resp: bytes) -> bool:
+    """Пропустит ли ответ драйвер (_bParseRtu + _usParsePdu): не короче 4 байт,
+    CRC сходится, функция есть в таблице ответов (или исключение), у функций с
+    адресом и количеством — не меньше 5 байт PDU. Остальные длины драйвер не
+    проверяет."""
+    if len(resp) < 4 or crc16(resp[:-2]) != struct.unpack("<H", resp[-2:])[0]:
+        return False
+    fn = resp[1]
+    if fn & 0x80:
+        return True
+    if fn not in MB_RESPONSE_FUNCS:
+        return False
+    return fn not in MB_RESPONSE_BASE or len(resp) - 3 >= 5
+
+
 def mb_no_response_arg(req: dict) -> dict:
     """Прибор молчал AWT: драйвер собирает исключение 0x0B из кадра запроса."""
     return {"ADR": int(req["ADR"]), "FN": int(req["FN"]), "CV": MB_EXC_NO_RESPONSE,
             "RA": int(req.get("RA", 0)), "RC": 0, "ERR": 1, "RD": []}
+
+
+# ── приём UART ────────────────────────────────────────────────────────────────
+
+def rx_frames(data: bytes, boundary="#"):
+    """Байты одной передачи → строки RX кадров. Больше 2048 байт — несколько
+    кадров: куски без разделителя — продолжение, разделитель только у
+    последнего. boundary: '#' — передача кончилась, '~' — потеря, '' — ещё идёт."""
+    if boundary not in ("#", "~", ""):
+        raise ValueError(boundary)
+    pieces = [data[i:i + UART_RX_FRAME_DATA_MAX]
+              for i in range(0, len(data), UART_RX_FRAME_DATA_MAX)] or [b""]
+    out = [base64.b64encode(x).decode() for x in pieces]
+    out[-1] += boundary
+    return [x for x in out if x]
 
 
 # ── sys.files ─────────────────────────────────────────────────────────────────
@@ -151,8 +203,8 @@ def fs_parent(path):
 # ── Порты ─────────────────────────────────────────────────────────────────────
 
 def load_device(kind: str, address: int = 1):
-    """Прибор на порту: 'innovert', 's111' или 'loop' (None — петля)."""
-    if kind == "loop":
+    """Прибор на порту: 'innovert', 's111'; 'loop' и 'fuzz' — прибора нет (None)."""
+    if kind in ("loop", "fuzz"):
         return None
     path, cls = {
         "innovert": ("devices/virt_innovert_freq/innovert_virtual.py", "Inovert"),
@@ -172,6 +224,8 @@ class Port:
         self.echo = 0
         self.line = None                # asyncio.Lock — создаётся в цикле событий
         self.waiting = 0                # ждут линию (на линии — не в счёт)
+        self.responder = None           # raw запроса → bytes | None, вместо прибора
+        self.fuzz = None                # Fuzz — порт "fuzz": данные от генератора
 
     def frame_time(self, nbytes):
         bits = 11 if self.cnf.get("PAR") or self.cnf.get("SB") == 2 else 10
@@ -185,10 +239,10 @@ def uart_apply(cnf, arg):
     for k in UART_KEYS:
         if k not in arg:
             continue
-        try:
-            v = int(arg[k])
-        except (TypeError, ValueError):
-            continue
+        v = arg[k]
+        if not isinstance(v, int) or isinstance(v, bool):
+            continue                     # gw_json_int: только целые, без true и дробей
+        v = max(-2**31, min(v, 2**31 - 1))
         if k == "WL":
             if v in (7, 0):
                 new[k] = 0
@@ -204,17 +258,20 @@ def uart_apply(cnf, arg):
             if v in (0, 1, 2):
                 new[k] = v
         else:
-            new[k] = v
+            new[k] = v & 3               # PAR и SB — двухбитные поля api_cmd_uart_t
     return new
 
 
 class DeviceSim:
     def __init__(self, gw, uart1="s111", uart2="innovert", uart0="loop", addr=1,
-                 latency_ms=0.0, drop=0.0):
+                 latency_ms=0.0, drop=0.0, fuzz_seed=0, fuzz_interval=None):
         self.gw = gw
-        self.ports = {0: Port(0, load_device(uart0, addr)),
-                      1: Port(1, load_device(uart1, addr)),
-                      2: Port(2, load_device(uart2, addr))}
+        self.ports = {}
+        for no, kind in ((0, uart0), (1, uart1), (2, uart2)):
+            self.ports[no] = Port(no, load_device(kind, addr))
+            if kind == "fuzz":
+                self.ports[no].fuzz = fuzz.Fuzz(f"{fuzz_seed}:{no}")
+        self.fuzz_interval = fuzz_interval
         self.latency = latency_ms / 1000
         self.drop = drop
         self.calls = {}                 # FID → [(conn, sid)] — активные вызовы-подписки
@@ -232,7 +289,16 @@ class DeviceSim:
         g.route("sys.files", self.h_files)
         g.route(lambda f: f.startswith("uart") and "." in f, self.h_uart)
         self._ticker = asyncio.ensure_future(self._tick())
+        if self.fuzz_interval:
+            self._feeder = asyncio.ensure_future(self._fuzz_feed())
         return self
+
+    async def _fuzz_feed(self):
+        while True:
+            await asyncio.sleep(self.fuzz_interval)
+            for p in self.ports.values():
+                if p.fuzz is not None:
+                    await self.fuzz_rx(p.no)
 
     async def _tick(self):
         while True:
@@ -242,6 +308,10 @@ class DeviceSim:
             await asyncio.sleep(0.1)
 
     def _exchange(self, port, raw):
+        if port.responder is not None:
+            return port.responder(raw)
+        if port.fuzz is not None:
+            return port.fuzz.modbus_response(raw)
         if port.device is None:
             return None
         resp = port.device.handle(raw)
@@ -326,16 +396,19 @@ class DeviceSim:
             port.waiting -= 1
             await asyncio.sleep(port.frame_time(len(raw)) + self.latency)
             resp = self._exchange(port, raw)
-            if resp is None:
+            out = None
+            if resp and mb_frame_accepted(resp):
+                await asyncio.sleep(port.frame_time(len(resp)))
+                out = mb_response_arg(resp, arg)
+            if out is None:
                 await asyncio.sleep(awt / 1000)
-                return await r.respond(mb_no_response_arg(arg))
-            await asyncio.sleep(port.frame_time(len(resp)))
+                out = mb_no_response_arg(arg)
         finally:
             if acquired:
                 port.line.release()
             else:
                 port.waiting -= 1
-        await r.respond(mb_response_arg(resp, arg))
+        await r.respond(out)
 
     async def h_config(self, port, r):
         if not r.has_arg:
@@ -370,7 +443,13 @@ class DeviceSim:
         await r.respond({"written": len(data), "left": 0, "offer": len(data)})
         async with port.line:
             await asyncio.sleep(port.frame_time(len(data)) + self.latency)
-            back = data if port.device is None else self._exchange(port, data)
+            if port.fuzz is not None:
+                back = None
+                await self.uart_rx(port.no, port.fuzz.uart_data())
+            elif port.device is None:
+                back = data
+            else:
+                back = self._exchange(port, data)
         if back:
             await self._broadcast(f"uart{port.no}.rx", {"RX": base64.b64encode(back).decode()})
 
@@ -378,3 +457,27 @@ class DeviceSim:
         if isinstance(r.arg, dict) and "E" in r.arg:
             port.echo = 1 if r.arg["E"] else 0
         await r.respond({"E": port.echo})
+
+    # ── входы для фаззинга ──────────────────────────────────────────────────
+
+    async def uart_rx(self, port, data: bytes, boundary="#"):
+        for rx in rx_frames(data, boundary):
+            await self.uart_rx_raw(port, rx)
+
+    async def fuzz_rx(self, port):
+        """Одна передача от генератора порта "fuzz" на его приём."""
+        await self.uart_rx(port, *self.ports[port].fuzz.uart_transfer())
+
+    async def uart_rx_raw(self, port, rx):
+        await self._broadcast(f"uart{port}.rx", {"RX": rx})
+
+    def set_responder(self, port, responder):
+        """None — снова отвечает прибор порта."""
+        self.ports[port].responder = responder
+
+    async def foreign_config(self, port, arg):
+        p = self.ports[port]
+        before = p.cnf
+        p.cnf = uart_apply(before, arg)
+        if p.cnf != before:
+            await self._broadcast(f"uart{port}.config", dict(p.cnf))

@@ -9,8 +9,9 @@ import aiohttp
 import pytest
 
 from gw import TestGateway, protocol
-from gw.sim import (DeviceSim, UnsupportedFunction, fs_path_sanitize, mb_request_frame,
-                    mb_response_arg, uart_apply, with_crc)
+from gw.fuzz import Fuzz
+from gw.sim import (DeviceSim, UnsupportedFunction, fs_path_sanitize, mb_frame_accepted,
+                    mb_request_frame, mb_response_arg, rx_frames, uart_apply, with_crc)
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 FLASH = ROOT / "main" / "flash_data"
@@ -239,6 +240,9 @@ def test_uart_apply_rejects_like_parse_uart_params():
     assert uart_apply(base, {"WL": 5, "BR": 10, "MODE": 7, "IDLE_CH": 0}) == base
     assert uart_apply(base, {"WL": 8, "BR": 500000, "MODE": 2, "IDLE_CH": 255}) == \
         {**base, "BR": 500000, "MODE": 2, "IDLE_CH": 255}
+    # gw_json_int берёт только целые; PAR и SB — двухбитные поля
+    assert uart_apply(base, {"BR": "9600", "MODE": True, "IDLE_CH": 1.5}) == base
+    assert uart_apply(base, {"PAR": 6, "SB": -1}) == {**base, "PAR": 2, "SB": 3}
 
 
 async def test_sim_rx_subscriptions_per_sid_and_loopback(gw, ws):
@@ -284,3 +288,143 @@ async def test_sim_unknown_fid_no_handler_only_with_catch_all(gw, ws):
     DeviceSim(gw).install(catch_all=True)
     await ws.send_str('{"FID":"sys.net","SID":3}')
     assert (await recv(ws))["STA"] == "0x8000000E"
+
+
+# ── фаззинг: входы интерфейсов ───────────────────────────────────────────────
+
+def test_rx_frames_split_like_firmware():
+    frames = rx_frames(b"a" * 5000)                  # 2048 + 2048 + 904
+    assert [len(base64.b64decode(f.rstrip("#~"))) for f in frames] == [2048, 2048, 904]
+    assert [f[-1] == "#" for f in frames] == [False, False, True]
+    assert rx_frames(b"ab", "~") == [base64.b64encode(b"ab").decode() + "~"]
+    assert rx_frames(b"ab", "") == [base64.b64encode(b"ab").decode()]
+    assert rx_frames(b"", "~") == ["~"]
+    with pytest.raises(ValueError):
+        rx_frames(b"x", "!")
+
+
+async def subscribe_rx(ws, port):
+    await ws.send_str('{"FID":"uart%d.rx","SID":1,"ARG":{"RDL":200}}' % port)
+    assert (await recv(ws))["STA"] == "0x00000001"
+
+
+async def test_uart_rx_reaches_subscriber_raw_as_is(gw, ws):
+    sim = DeviceSim(gw, uart1="loop", uart2="fuzz").install()
+    await subscribe_rx(ws, 2)
+    await sim.uart_rx(2, b"hi")
+    assert await recv(ws) == {"FID": "uart2.rx", "ARG": {"RX": base64.b64encode(b"hi").decode() + "#"}}
+    await sim.uart_rx_raw(2, "не base64~")
+    assert (await recv(ws))["ARG"] == {"RX": "не base64~"}
+
+
+async def test_push_raw_sends_text_unchanged(gw, ws):
+    await gw.expect_connect()
+    await gw.push_raw('{"FID":')
+    assert (await ws.receive(timeout=2)).data == '{"FID":'
+
+
+async def test_fuzz_port_feeds_rx_by_itself(gw, ws):
+    DeviceSim(gw, uart1="loop", uart2="fuzz", fuzz_interval=0.01).install()
+    await subscribe_rx(ws, 2)
+    frame = await recv(ws)
+    assert frame["FID"] == "uart2.rx" and "SID" not in frame
+
+
+async def test_fuzz_port_tx_answers_from_generator_not_echo(gw, ws):
+    sim = DeviceSim(gw, uart1="loop", uart2="fuzz", fuzz_seed=7).install()
+    await subscribe_rx(ws, 2)
+    expected = Fuzz("7:2").uart_data()
+    assert expected                                    # seed 7 даёт непустой ответ
+    await ws.send_str('{"FID":"uart2.tx","SID":5,"ARG":"' + base64.b64encode(b"ping").decode() + '"}')
+    assert (await recv(ws))["ARG"]["written"] == 4
+    assert (await recv(ws))["ARG"] == {"RX": rx_frames(expected)[0]}
+    assert sim.ports[2].device is None
+
+
+async def test_fuzz_port_modbus_every_reply_is_parsed_or_0x0b(gw, ws):
+    DeviceSim(gw, uart1="loop", uart2="fuzz", fuzz_seed=1).install()
+    kinds = set()
+    for sid in range(60):
+        await ws.send_str('{"FID":"uart2.modbus","SID":%d,"ARG":{"FN":3,"ADR":1,"RA":0,"RVC":2,"AWT":1}}' % sid)
+        arg = (await recv(ws))["ARG"]
+        if arg["ERR"] and arg["CV"] == 11:
+            kinds.add("0x0B")
+        elif arg["ERR"]:
+            kinds.add("исключение")
+        else:
+            kinds.add("данные")
+    assert kinds == {"0x0B", "исключение", "данные"}
+
+
+async def test_responder_bad_crc_dropped_by_driver_as_0x0b(gw, ws):
+    sim = DeviceSim(gw, uart1="loop", uart2="fuzz").install()
+    good = with_crc(bytes([1, 3, 2, 0, 5]))
+    sim.set_responder(2, lambda raw: good[:-1] + bytes([good[-1] ^ 1]))
+    req = '{"FID":"uart2.modbus","SID":1,"ARG":{"FN":3,"ADR":1,"RA":4,"RVC":1,"AWT":1}}'
+    await ws.send_str(req)
+    assert (await recv(ws))["ARG"]["CV"] == 11
+    sim.set_responder(2, lambda raw: good)
+    await ws.send_str(req)
+    assert (await recv(ws))["ARG"]["RD"] == [5]
+
+    async def reply_to(frame):
+        sim.set_responder(2, lambda raw: with_crc(bytes(frame)))
+        await ws.send_str(req)
+        return (await recv(ws))["ARG"]
+
+    assert (await reply_to([1, 8, 0, 0, 0, 0]))["CV"] == 11     # функции нет в таблице драйвера
+    assert (await reply_to([1, 6, 0, 0]))["CV"] == 11           # FN 6 — PDU короче 5 байт
+    # счётчик байт драйвер не сверяет с длиной кадра: 40 байт обещано, 1 есть —
+    # прошивка читает за концом кадра (см. issues), странице уходит RC 20
+    arg = await reply_to([1, 3, 40, 0])
+    assert (arg["ERR"], arg["RC"]) == (0, 20)
+
+
+async def test_foreign_config_broadcasts_only_on_change(gw, ws):
+    sim = DeviceSim(gw, uart1="loop", uart2="fuzz").install()
+    await ws.send_str('{"FID":"uart2.config","SID":1}')
+    assert (await recv(ws))["STA"] == "0x00000001"
+    await recv(ws)                                     # состояние при подписке
+    await sim.foreign_config(2, {"BR": 10})            # недопустимо — не применено
+    await sim.foreign_config(2, {"BR": 9600})
+    assert (await recv(ws)) == {"FID": "uart2.config", "ARG": {**sim.ports[2].cnf}}
+    assert sim.ports[2].cnf["BR"] == 9600
+
+
+def test_fuzz_same_seed_same_inputs():
+    def run(seed):
+        fz = Fuzz(seed)
+        raw = mb_request_frame({"ADR": 1, "FN": 3, "RA": 0, "RVC": 4})
+        return [fz.uart_transfer(), fz.rx_text(), fz.modbus_response(raw), fz.uart_config(), fz.api_frame()]
+    assert run(3) == run(3)
+    assert run(3) != run(4)
+
+
+@pytest.mark.parametrize("fn", [1, 2, 3, 4, 5, 6, 15, 16])
+def test_fuzz_modbus_valid_passes_driver_and_parses(fn):
+    req = {"ADR": 1, "FN": fn, "RA": 10, "RVC": 5, "RD": [1, 0, 1, 1, 0]}
+    resp = Fuzz(fn).modbus_valid(mb_request_frame(req))
+    assert mb_frame_accepted(resp)
+    assert mb_response_arg(resp, req)["ERR"] == 0
+
+
+def test_fuzz_modbus_valid_too_many_registers_is_exception():
+    raw = mb_request_frame({"ADR": 1, "FN": 3, "RA": 0, "RVC": 200})   # 400 байт не влезут
+    resp = Fuzz(0).modbus_valid(raw)
+    assert mb_frame_accepted(resp)
+    assert mb_response_arg(resp, {"RA": 0}) == \
+        {"ADR": 1, "FN": 3, "CV": 3, "RA": 0, "RC": 0, "ERR": 1, "RD": []}
+
+
+async def test_fuzz_port_modbus_big_request_answered(gw, ws):
+    DeviceSim(gw, uart1="loop", uart2="fuzz").install()
+    for sid in range(10):
+        await ws.send_str('{"FID":"uart2.modbus","SID":%d,"ARG":{"FN":3,"ADR":1,"RA":0,"RVC":200,"AWT":1}}' % sid)
+        assert (await recv(ws))["ARG"]["FN"] == 3      # ответ есть; падения — в gw.errors
+
+
+def test_fuzz_split_utf8_cuts_inside_chars_and_rejoins():
+    parts = Fuzz(1).split_utf8("ёжик")
+    data = b"".join(x for x, _ in parts)
+    assert data.decode() == "ёжик" and [b for _, b in parts][-1] == "#"
+    assert any(not (x.decode("utf-8", "ignore").encode() == x) for x, _ in parts)
