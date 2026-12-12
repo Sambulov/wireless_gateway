@@ -1,8 +1,8 @@
 """Фаззинг терминала: прибора нет, на запросы страницы шлюз отвечает данными
 генератора (gw/fuzz.py), сам шлёт кадры приёма и настроек. Страница должна
 это пережить — без необработанных ошибок JS (фикстура page) и без мусора в
-строке состояния, а пока сеанс на связи (приём подтверждён: кнопка
-«Отключиться», статус «подключено») — показывать принятое. Битый
+строке состояния, а пока сеанс на связи (статус «подключено» — приём
+подтверждён) — показывать принятое. Битый
 вход страница ловит сама и пишет в console.error — это её штатная реакция.
 
 Падение повторяется тем же seed: FUZZ_SEEDS=N — прогнать seed 0..N-1
@@ -44,7 +44,6 @@ async def connected_terminal(page, gw, seed=0, clock=False):
     await page.goto(gw.url("terminal/"))
     await page.wait_for_selector(".xterm-rows")
     await page.click("#connect-btn")
-    await page.wait_for_function(BUTTON_IS.format("Отключиться"))
     await page.wait_for_function(STATUS_IS.format("подключено"))
     return fz
 

@@ -51,7 +51,7 @@ async def connect(page, gw, port=2, cnf=DEVICE_CNF):
         await gw.push(f"uart{port}.config", cnf)
     await rx.status(protocol.STA_EXECUTING)
     await sub.respond(cnf)
-    await page.wait_for_function(BUTTON_IS.format("Отключиться"))
+    await page.wait_for_function(STATUS_HAS.format("подключено"))
     return apply, rx, sub
 
 

@@ -258,6 +258,7 @@ class TerminalSession {
                 onClose: (code, reason) => { if (current()) this.onClose(code, reason); },
             });
             this.socket = sock;
+            this.view.setConnectButton(true);   /* нажатие теперь прервёт попытку */
         } catch (error) {
             this.setState('ошибка подключения', 'err');
         }
@@ -265,7 +266,6 @@ class TerminalSession {
 
     onOpen() {
         this.isConnected = true;
-        this.setState('подключено', 'ok');
         this.view.setSettingsEnabled(false);
 
         /* Сначала применяем выбранные настройки, потом подписываемся на
@@ -382,7 +382,7 @@ class TerminalSession {
                         this.isRegistered = true;
                         this.reconnectAttempt = 0;
                         this.timers.clearTimeout(this.resubscribeTimer);
-                        this.view.setConnectButton(true);
+                        this.setState('подключено', 'ok');
                     }
                     return;
                 }

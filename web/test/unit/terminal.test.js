@@ -95,6 +95,19 @@ test('подключение: применить настройки из спи�
     assert.deepEqual(view.state, { text: 'подключено', cls: 'ok', channel: 'uart2' });
 });
 
+test('до подтверждения приёма — «подключаемся…», а кнопка уже прерывает попытку', () => {
+    const { s, sockets, view } = makeSession();
+    s.toggleConnect('ws://gw/api');
+    assert.equal(view.state.text, 'подключаемся…');
+    assert.equal(view.connected, true);
+    sockets.last.doOpen();                          // сокет открыт, EXECUTING на rx нет
+    assert.equal(view.state.text, 'подключаемся…');
+    assert.equal(view.connected, true);
+    s.toggleConnect('ws://gw/api');
+    assert.equal(view.state.text, 'отключено пользователем');
+    assert.equal(view.connected, false);
+});
+
 test('без сохранённых настроек — 115200, а не первый пункт списка', () => {
     const { view } = makeSession({ ui: { BR: 1200, WL: 8, PAR: 0, SB: 1, MODE: 0 } });
     assert.equal(view.ui.BR, 115200);
