@@ -1,12 +1,16 @@
 # Веб-страницы прибора без ESP
 
-Страницы (`main/flash_data`) разрабатываются и тестируются отдельно от прошивки:
-веб-сервер отдаёт статику, JS работает в браузере (или в node), а на месте
-прибора стоит **шлюз-посредник** `gw/` — он говорит на протоколе шлюза
-(`{FID, SID, ARG}`), а тесту даёт пульт.
+Исходники страниц лежат в `main/flash_data` — их правят и их же прошивают;
+сборки нет. В `web/` — только то, что нужно для запуска и проверки страниц на
+ПК, и это не прошивается: шлюз-посредник `gw/` и тесты.
+
+На месте прибора стоит **шлюз-посредник** `gw/`: отдаёт статику из
+`main/flash_data`, говорит на протоколе шлюза (`{FID, SID, ARG}`) и даёт тесту
+пульт. Прибора нет и он не моделируется: на запросы отвечает тест или фаззинг.
 
 ```
 тест ──пульт──► gw (WebSocket /api, статика) ◄──протокол──► страница в Chrome
+                 └─► FuzzGateway (gw/fuzz.py) — ответы и кадры от генератора
 ```
 
 ## Окружение (один раз)
@@ -25,14 +29,12 @@ web/.venv/bin/pip install playwright pytest pytest-asyncio
 cd web && .venv/bin/python -m gw.serve        # → http://127.0.0.1:8080/terminal/
 ```
 
-uart0 — петля (что отправил, то и пришло), uart1 — СУТО S111, uart2 — Innovert
-(симуляторы из `devices/`, форматы сверены с прошивкой — см. `gw/sim.py`).
-Неизвестные FID получают NO_HANDLER, как от прибора. Ключи: `--uart2 loop`, `--latency-ms 200`,
-`--drop 0.1`, `--host 0.0.0.0`.
-
-Фаззинг вместо прибора: `--uart2 fuzz [--fuzz-seed 3] [--fuzz-interval 0.5]` —
-прибора на порту нет, ответы Modbus и приём идут от генератора `gw/fuzz.py`,
-подписки и рассылки — как у прошивки. Тот же seed — та же последовательность.
+На любой запрос страницы отвечает генератор `gw/fuzz.py`: по форме API
+(поля ARG у `uartN.modbus`, `uartN.config`, `sys.files`…), значения случайные;
+доля ответов не по форме (молчание, случайный статус и JSON, битый кадр) —
+`--noise` (0 — только по форме). Раз в `--interval` секунд шлюз сам шлёт кадр
+без SID по каждому FID, который страница вызывала. Тот же `--seed` — те же
+данные. `--host 0.0.0.0` — открыть с другой машины.
 
 Страница находит шлюз так: `?gw=ws://…/api`, иначе страница на 8080 → WS на
 8081 (как под QEMU), иначе порт 81 (прибор).
@@ -40,20 +42,24 @@ uart0 — петля (что отправил, то и пришло), uart1 — 
 ## Тесты
 
 ```bash
-cd web && .venv/bin/python -m pytest          # test/gw — сам шлюз, test/e2e — страницы в Chrome
+cd web && .venv/bin/python -m pytest
 ```
+
+- `test/unit` — логика страниц в node, модули берутся из `main/flash_data`;
+- `test/gw` — сам шлюз и генератор;
+- `test/e2e` — страницы в Chrome.
 
 Пульт в тесте:
 
 ```python
 await page.goto(gw.url("terminal/"))           # ?gw= уже подставлен
 req = await gw.expect("uart2.config")          # что страница отправила
-await req.respond({"BR": 115200})              # ответ прибора
+await req.respond({"BR": 115200})              # ответ
 await req.status(protocol.STA_EXECUTING)
-await gw.push("uart2.rx", {"RX": "aGk="})      # рассылка прибора — без SID, как у прошивки
+await gw.push("uart2.rx", {"RX": "aGk="})      # кадр без SID всем соединениям
 await gw.expect_none("uart2.tx", within=0.3)   # и чего она НЕ отправила
 await gw.drop()                                # обрыв (в браузере — 1006)
-gw.route("uart*", handler)                     # авто-ответы; DeviceSim(gw).install() — симуляторы
+gw.route("uart*", handler)                     # авто-ответы
 assert not gw.errors                           # исключения маршрутов (фикстуры проверяют сами)
 ```
 
@@ -63,12 +69,33 @@ assert not gw.errors                           # исключения маршр
 прогонов, `FUZZ_SEED=7` — повторить упавший):
 
 ```python
-sim = DeviceSim(gw, uart2="fuzz", fuzz_seed=seed).install()
-fz = Fuzz(seed)
-await sim.fuzz_rx(2)                           # передача от генератора на приём uart2
-await sim.uart_rx(2, b"bytes", "#")            # свои байты: '#' — конец передачи, '~' — потеря
-await sim.uart_rx_raw(2, fz.rx_text())         # строка RX как есть, в т.ч. битая
-await sim.foreign_config(2, fz.uart_config())  # настройки меняет «другой клиент»
-await gw.push_raw(fz.api_frame())              # кадр протокола, в т.ч. битый JSON
-sim.set_responder(1, lambda raw: b"...")       # свой ответ Modbus на кадр запроса
+fz = FuzzGateway(gw, seed=seed, noise=0.3).install()
+await fz.feed("uart2.rx")                      # кадр от генератора
+await fz.rx("uart2.rx", b"bytes", "#")         # свои байты: '#' — конец передачи, '~' — потеря
+await gw.push_raw(fz.fuzz("x").api_frame())    # кадр протокола, в т.ч. битый JSON
 ```
+
+## Терминал (`main/flash_data/terminal/`)
+
+`index.html` подключает модули по порядку; в node их загружает `require`
+(строка `module.exports` в конце модуля, в браузере не срабатывает).
+
+| Файл | Слой | Что делает |
+|---|---|---|
+| `session.js` | логика | сеанс: подключение, подписки, приём, передача, настройки, переподключение |
+| `tx_queue.js` | логика | очередь передачи с подтверждением (`written`) |
+| `rx_frame.js` | логика | кадр приёма `{"RX":"<b64>#<b64>~…"}` → текст |
+| `uart_settings.js` | логика | настройки порта: вид списков ↔ вид прибора, строка «8N1» |
+| `gateway_url.js` | логика | куда открывать WebSocket (`?gw`, 8080→8081, 81) |
+| `view_dom.js` | адаптер | показ в DOM и xterm |
+| `page.js` | сборка | xterm, WebSocket, таймеры, localStorage → `TerminalSession` |
+| `index.html`, `xterm*` | — | разметка; xterm.js как есть |
+
+Протокол (`uartN.*`, N — 0, 1, 2):
+
+- `uartN.config` + ARG настроек `{BR, WL, PAR, SB, MODE}` — применить; ответ —
+  состояние порта; смена рассылается без SID активным подпискам.
+- `uartN.rx` + ARG — подписка на приём (STA EXECUTING), данные — рассылкой
+  `{"RX": base64}`; повтор SID без ARG — отписка.
+- `uartN.tx` + ARG `"base64"` — передача; ответ `{written, left, offer}`.
+- `sys.info` раз в 20 с — признак жизни.

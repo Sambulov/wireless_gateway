@@ -2,9 +2,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { UartSettings } = require('../../src/terminal/uart_settings.js');
-const { RxFrame } = require('../../src/terminal/rx_frame.js');
-const { TxQueue } = require('../../src/terminal/tx_queue.js');
+const { UartSettings } = require('../../../main/flash_data/terminal/uart_settings.js');
+const { RxFrame } = require('../../../main/flash_data/terminal/rx_frame.js');
+const { TxQueue } = require('../../../main/flash_data/terminal/tx_queue.js');
 const { makeSession } = require('./terminal_fakes.js');
 
 const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
@@ -445,7 +445,7 @@ test('символ UTF-8, разрезанный между кадрами, со
 
 // ── адрес шлюза ──────────────────────────────────────────────────────────────
 
-const { gatewayUrl } = require('../../src/terminal/gateway_url.js');
+const { gatewayUrl } = require('../../../main/flash_data/terminal/gateway_url.js');
 
 test('шлюз: прибор — порт 81, QEMU (страница на 8080) — 8081', () => {
     assert.equal(gatewayUrl({ hostname: '192.168.4.1', port: '', search: '' }), 'ws://192.168.4.1:81/api');

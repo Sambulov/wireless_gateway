@@ -45,4 +45,4 @@ class TxQueue {
     }
 }
 
-if (typeof module !== 'undefined') module.exports = { TxQueue };   // @build-strip
+if (typeof module !== 'undefined') module.exports = { TxQueue };   // для тестов в node

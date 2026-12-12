@@ -36,4 +36,4 @@ const UartSettings = (() => {
     return { asDevice, asUi, same, format };
 })();
 
-if (typeof module !== 'undefined') module.exports = { UartSettings };   // @build-strip
+if (typeof module !== 'undefined') module.exports = { UartSettings };   // для тестов в node

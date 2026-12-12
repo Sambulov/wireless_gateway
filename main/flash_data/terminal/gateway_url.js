@@ -22,4 +22,4 @@ function gatewayUrl(loc) {
     return fallback;
 }
 
-if (typeof module !== 'undefined') module.exports = { gatewayUrl };   // @build-strip
+if (typeof module !== 'undefined') module.exports = { gatewayUrl };   // для тестов в node

@@ -1,9 +1,9 @@
-"""Фаззинг терминала: прибора нет — порт uart2 типа "fuzz", приём и кадры
-протокола от генератора (gw/fuzz.py), подписки и рассылки — ядро шлюза.
-Страница должна их пережить — без необработанных ошибок JS (фикстура page),
-не потеряв сеанс и продолжая показывать приём. Битый вход страница ловит сама
-и пишет в console.error — это её штатная реакция, тест её не считает ошибкой;
-главная проверка — маркер на экране после фаззинга.
+"""Фаззинг терминала: прибора нет, на запросы страницы шлюз отвечает данными
+генератора (gw/fuzz.py), сам шлёт кадры приёма и настроек. Страница должна
+это пережить — без необработанных ошибок JS (фикстура page) и без мусора в
+строке состояния, а пока сеанс на связи (приём подтверждён: кнопка
+«Отключиться», статус «подключено») — показывать принятое. Битый
+вход страница ловит сама и пишет в console.error — это её штатная реакция.
 
 Падение повторяется тем же seed: FUZZ_SEEDS=N — прогнать seed 0..N-1
 (по умолчанию 4), FUZZ_SEED=K — только seed K.
@@ -12,11 +12,11 @@ import os
 
 import pytest
 
-from gw.fuzz import Fuzz
-from gw.sim import DeviceSim
+from gw.fuzz import Fuzz, FuzzGateway
 
 STEPS = 40
-PORT = 2
+RX, CONFIG = "uart2.rx", "uart2.config"
+NOISE = 0.3
 
 if "FUZZ_SEED" in os.environ:
     SEEDS = [int(os.environ["FUZZ_SEED"])]
@@ -24,6 +24,7 @@ else:
     SEEDS = list(range(int(os.environ.get("FUZZ_SEEDS", "4"))))
 
 BUTTON_IS = "document.getElementById('connect-btn').textContent === '{}'"
+STATUS_IS = "document.getElementById('status-text').textContent === '{}'"
 SCREEN_HAS = ("t => document.querySelector('.xterm-rows').textContent"
               ".replace(/\\u00a0/g, ' ').includes(t)")
 # CAN обрывает недописанную escape-последовательность, ESC c — полный сброс
@@ -31,83 +32,116 @@ SCREEN_HAS = ("t => document.querySelector('.xterm-rows').textContent"
 # может не отобразиться при исправной странице.
 TERMINAL_RESET = b"\x18\x1bc"
 APPLY_WINDOW_MS = 3000          # session.js: кадр настроек в это окно — «свой»
-TERMINAL_KEYS = ("BR", "WL", "PAR", "SB", "MODE")     # IDLE_CH терминал не задаёт
+TERMINAL_KEYS = ("BR", "WL", "PAR", "SB", "MODE")     # UartSettings.same
+GARBAGE = ("undefined", "NaN", "[object", "null")
 
 
 async def connected_terminal(page, gw, seed=0, clock=False):
-    sim = DeviceSim(gw, uart2="fuzz", fuzz_seed=seed).install()
+    """Терминал на связи; на время подключения шлюз отвечает только по форме API."""
+    fz = FuzzGateway(gw, seed=seed, noise=0).install()
     if clock:
         await page.clock.install()
     await page.goto(gw.url("terminal/"))
     await page.wait_for_selector(".xterm-rows")
     await page.click("#connect-btn")
     await page.wait_for_function(BUTTON_IS.format("Отключиться"))
-    return sim
+    await page.wait_for_function(STATUS_IS.format("подключено"))
+    return fz
 
 
-async def assert_still_receiving(page, sim, seed):
+async def on_line(page):
+    return (await status(page) == "подключено"
+            and await page.text_content("#connect-btn") == "Отключиться")
+
+
+async def status(page):
+    text = await page.text_content("#status-text")
+    assert not any(g in text for g in GARBAGE), text
+    return text
+
+
+async def assert_shows_rx_while_connected(page, fz, seed):
+    if not await on_line(page):
+        return                  # связь сорвана данными фаззинга — проверять приём не на чем
+    fz.noise = 0
     marker = f"МАРКЕР-{seed}"
-    await sim.uart_rx(PORT, TERMINAL_RESET + marker.encode())
+    await fz.rx(RX, TERMINAL_RESET + marker.encode())
     await page.wait_for_function(SCREEN_HAS, arg=marker, timeout=5000)
-    assert await page.text_content("#status-text") == "подключено"
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-async def test_terminal_survives_fuzzed_rx(page, gw, seed):
-    sim = await connected_terminal(page, gw, seed)
-    fz = Fuzz(seed)
-
-    async def transfer():
-        await sim.fuzz_rx(PORT)
-
-    async def raw():
-        await sim.uart_rx_raw(PORT, fz.rx_text())
+async def test_terminal_survives_fuzz(page, gw, seed):
+    fz = await connected_terminal(page, gw, seed)
+    fz.noise = NOISE
+    steps = Fuzz(seed)
 
     async def split_text():
-        for data, boundary in fz.split_utf8("ёжик 😀 ок"):
-            await sim.uart_rx(PORT, data, boundary)
+        for data, boundary in steps.split_utf8("ёжик 😀 ок"):
+            await fz.rx(RX, data, boundary)
 
-    async def frame():
-        await gw.push_raw(fz.api_frame(fids=[f"uart{PORT}.rx", "uart0.rx", "sys.info"]))
+    async def typing():
+        await page.click(".xterm")
+        await page.keyboard.type(steps.choice(["a", "AT\r", "привет", "\x7f"]))
 
     for _ in range(STEPS):
-        await fz.pick([(4, lambda: transfer()), (2, lambda: raw()),
-                       (1, lambda: split_text()), (2, lambda: frame())])
-    await assert_still_receiving(page, sim, seed)
+        await steps.pick([
+            (4, lambda: fz.feed(RX)),
+            (2, lambda: gw.push_raw(steps.api_frame(fids=[RX, "uart0.rx"]))),
+            (1, lambda: split_text()),
+            (1, lambda: typing()),
+        ])
+    await status(page)
+    await assert_shows_rx_while_connected(page, fz, seed)
 
 
 @pytest.mark.parametrize("seed", SEEDS)
 async def test_terminal_split_utf8_shown_whole(page, gw, seed):
-    sim = await connected_terminal(page, gw)
+    fz = await connected_terminal(page, gw)
     text = "Приём ёжик ок"
     for data, boundary in Fuzz(seed).split_utf8(text):
-        await sim.uart_rx(PORT, data, boundary)
+        await fz.rx(RX, data, boundary)
     await page.wait_for_function(SCREEN_HAS, arg=text, timeout=5000)
 
 
+def same_for_terminal(a, b):
+    """Как UartSettings.same: строгое === по ключам (true не равно 1)."""
+    key = lambda cfg, k: (type(cfg[k]), cfg[k]) if k in cfg else None
+    return all(key(a, k) == key(b, k) for k in TERMINAL_KEYS)
+
+
 @pytest.mark.parametrize("seed", SEEDS)
-async def test_terminal_foreign_config_fuzz(page, gw, seed):
-    """Чужая смена настроек терминала — сеанс закрывается с сообщением.
-    Сеанс живёт, если смены не было (недопустимое прошивка не применяет, PAR и
-    SB обрезает до двух бит) или сменился только IDLE_CH — его терминал не задаёт."""
-    sim = await connected_terminal(page, gw, seed, clock=True)
+async def test_terminal_config_frames_fuzz(page, gw, seed):
+    """Кадр настроек после окна применения: те же настройки, что уже приняты, —
+    сеанс живёт; другие — сеанс закрыт с сообщением. Кадр без BR страница не
+    считает настройками."""
+    fz = await connected_terminal(page, gw, seed, clock=True)
     await page.clock.fast_forward(APPLY_WINDOW_MS + 500)
-    fz = Fuzz(seed)
+    gen = Fuzz(seed)
+    accepted = None             # последний кадр, после которого сеанс остался жив
     for _ in range(STEPS):
-        before = [sim.ports[PORT].cnf[k] for k in TERMINAL_KEYS]
-        await sim.foreign_config(PORT, fz.uart_config())
-        if [sim.ports[PORT].cnf[k] for k in TERMINAL_KEYS] != before:
-            await page.wait_for_function(BUTTON_IS.format("Подключиться"))
-            status = await page.text_content("#status-text")
-            assert status.startswith("настройки порта изменены"), status
-            return
-    await assert_still_receiving(page, sim, seed)
+        cfg = dict(accepted) if accepted and gen.random() < 0.3 else gen.config_arg()
+        await gw.push(CONFIG, cfg)
+        await page.wait_for_timeout(50)
+        if "BR" not in cfg:
+            continue
+        expect_stay = accepted is not None and same_for_terminal(accepted, cfg)
+        if expect_stay or accepted is None:
+            if await on_line(page):
+                accepted = cfg
+                continue
+            assert not expect_stay, f"сеанс закрыт на тех же настройках {cfg}"
+        await page.wait_for_function(BUTTON_IS.format("Подключиться"))
+        assert (await status(page)).startswith("настройки порта изменены"), cfg
+        return
+    await assert_shows_rx_while_connected(page, fz, seed)
 
 
 @pytest.mark.xfail(strict=True, reason="в окно 3 с после своего применения любой кадр "
                    "настроек считается своим: надо признать своим ответ с cfgSid, а "
                    "отличающуюся рассылку без SID после него — чужой")
 async def test_foreign_config_right_after_connect_detected(page, gw):
-    sim = await connected_terminal(page, gw)
-    await sim.foreign_config(PORT, {"BR": 9600})
+    await connected_terminal(page, gw)
+    base = {"WL": 1, "PAR": 0, "SB": 1, "MODE": 0, "IDLE_CH": 4}
+    for br in (1234, 4321):         # хотя бы один отличается от принятых страницей
+        await gw.push(CONFIG, {**base, "BR": br})
     await page.wait_for_function(BUTTON_IS.format("Подключиться"), timeout=2000)

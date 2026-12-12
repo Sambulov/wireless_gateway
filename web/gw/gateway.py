@@ -11,7 +11,7 @@
         await gw.drop()                            # обрыв связи (для браузера — код 1006)
 
 Запрос, на который есть маршрут (gw.route), обслуживает маршрут — так
-подключаются симуляторы (gw/sim.py). Остальные копятся в очереди и ждут
+подключается фаззинг (gw/fuzz.py). Остальные копятся в очереди и ждут
 expect(); на них никто не отвечает, пока тест не ответит сам. Исключение в
 маршруте не теряется: оно копится в gw.errors (фикстуры падают на них).
 """
@@ -193,6 +193,13 @@ class TestGateway:
         for c in ([conn] if conn else list(self.connections)):
             await c.send(fid, sid, arg=arg, sta=sta)
 
+    def spawn(self, coro):
+        """Фоновая задача шлюза: отменяется в stop(), исключение — в gw.errors."""
+        t = asyncio.ensure_future(coro)
+        self._tasks.add(t)
+        t.add_done_callback(self._task_done)
+        return t
+
     async def push_raw(self, text, conn=None):
         """Текст странице как есть, без кодирования: битый JSON, чужие поля."""
         for c in ([conn] if conn else list(self.connections)):
@@ -259,10 +266,8 @@ class TestGateway:
         self.history.append(req)
         handler = self._route_for(fid)
         if handler:
-            # маршрут не задерживает приём: ответ modbus может ждать линию
-            t = asyncio.ensure_future(handler(self, req))
-            self._tasks.add(t)
-            t.add_done_callback(self._task_done)
+            # маршрут не задерживает приём: ответ может прийти с задержкой
+            self.spawn(handler(self, req))
             return
         self._pending.append(req)
         await self._notify()

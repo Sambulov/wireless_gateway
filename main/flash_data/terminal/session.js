@@ -21,9 +21,13 @@
  *   random   — () → [0, 1)
  *   log      — {warn} (по умолчанию console)
  */
-const { UartSettings } = require('./uart_settings.js');   // @build-strip
-const { RxFrame } = require('./rx_frame.js');             // @build-strip
-const { TxQueue } = require('./tx_queue.js');             // @build-strip
+/* В браузере UartSettings, RxFrame и TxQueue объявлены скриптами раньше этого
+ * (index.html), в node их надо загрузить: объявлять их здесь нельзя —
+ * в браузере это повторное объявление и SyntaxError. */
+if (typeof module !== 'undefined') {
+    Object.assign(globalThis, require('./uart_settings.js'), require('./rx_frame.js'),
+                  require('./tx_queue.js'));
+}
 
 const STA_EXECUTING = '0x00000001';
 
@@ -482,4 +486,4 @@ class TerminalSession {
     }
 }
 
-if (typeof module !== 'undefined') module.exports = { TerminalSession };   // @build-strip
+if (typeof module !== 'undefined') module.exports = { TerminalSession };   // для тестов в node

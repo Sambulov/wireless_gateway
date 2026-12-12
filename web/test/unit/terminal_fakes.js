@@ -86,7 +86,7 @@ class FakeStorage {
     }
 }
 
-const { TerminalSession } = require('../../src/terminal/session.js');
+const { TerminalSession } = require('../../../main/flash_data/terminal/session.js');
 
 /* Сеанс с подделками; connect() — подключиться и пройти подтверждения прибора */
 function makeSession({ storage = {}, ui } = {}) {

@@ -36,4 +36,4 @@ const RxFrame = (() => {
     return { chunks, decode, decoder };
 })();
 
-if (typeof module !== 'undefined') module.exports = { RxFrame };   // @build-strip
+if (typeof module !== 'undefined') module.exports = { RxFrame };   // для тестов в node
