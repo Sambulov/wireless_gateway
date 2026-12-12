@@ -1,15 +1,39 @@
 menu "Project Configuration"
+    config WEB_SERVER_MAX_CLIENTS
+        int "HTTP page port sockets"
+        range 4 24
+        default 20
+        help
+            Сколько соединений держит порт страниц (HTTP). Браузер открывает до
+            шести на вкладку и держит их в keep-alive, поэтому на три открытые
+            страницы (конфигурация + два терминала) нужно ~18. Когда слоты
+            кончаются, httpd перестаёт принимать новые соединения и страница
+            «висит».
+    config WEB_SOCKET_MAX_CLIENTS
+        int "WebSocket port sockets"
+        range 2 16
+        default 10
+        help
+            Сколько соединений держит порт WebSocket. Порт общий для обоих
+            интерфейсов (AP и STA), поэтому это и есть предел одновременных
+            WebSocket-клиентов. Лишние получают не отказ, а молчание: httpd
+            просто перестаёт слушать.
+    config WS_TRANSPORT_MAX_CONNS
+        int "WebSocket connections per transport"
+        range 2 16
+        default 10
+        help
+            Сколько соединений держит экземпляр транспорта (у каждого интерфейса
+            свой). Не больше WEB_SOCKET_MAX_CLIENTS: сокеты выдаёт порт. На
+            соединение может уйти до 8 КБ исходящего буфера и до 16 КБ на сборку
+            сообщения, поэтому большой запас — это и запас по куче, не только
+            по сокетам.
     config WEB_SERVER_PORT
         int "Web server port"
         range 0 65535
         default 80
         help
             Set server port number used by web serer.
-    config WEB_SERVER_MAX_CLIENTS
-        int "Web server connections"
-        default 10
-        help
-            Maximum allowed web clients connections.
     config WEB_SOCKET_SERVER_PORT
         int "WebSocket server port"
         range 0 65535
@@ -24,11 +48,6 @@ menu "Project Configuration"
         default 20
         help
             Maximum queue length of incoming API requests.
-    config WEB_SOCKET_PING_DELAY
-        int "Web-socket ping delay"
-        default 1000
-        help
-            Web socket clients ping delay
     config WIFI_AP_ENABLE
         bool "Enable Wi-Fi AP"
         default y
@@ -38,17 +57,20 @@ menu "Project Configuration"
 
     config WIFI_AP_DEFAULT_SSID
         string "Default AP name"
-        default "TestNet"
+        default ""
         depends on WIFI_AP_ENABLE
         help
-            Set default AP ssid.
+            Set default AP ssid. Leave empty to generate a unique name per
+            device: "WG-" plus the last three bytes of the AP MAC.
 
     config WIFI_AP_DEFAULT_PASS
         string "Default AP password"
-        default "12345678"
+        default ""
         depends on WIFI_AP_ENABLE
         help
-            Set default AP password.
+            Set default AP password (8..63 characters, empty starts an open
+            network). Leave empty to derive a unique 10-character password
+            from the device MAC.
 
     config WIFI_STA_DEFAULT_SSID
         string "Default STA SSID"
@@ -62,6 +84,54 @@ menu "Project Configuration"
         default ""
         help
             Password for the default STA network.
+
+    # ── Распиновка платы ────────────────────────────────────────────────────
+    # Что на этой плате к каким выводам припаяно. Драйверы и службы распиновки
+    # не знают — берут её отсюда. Нумерация портов АППАРАТНАЯ (uart0 — консоль),
+    # она же в именах FID (uart0.config, uart1.rx, ...).
+    #
+    # Годятся не любые выводы ESP32: 6..11 заняты SPI-flash, 34..39 работают
+    # только на вход (годятся под RX, но не под TX/RTS), 0/2/5/12/15 — strapping.
+    # -1 — пин не назначен (для RTS это «автонаправление по линии TX»).
+
+    menu "Board configuration"
+        config GW_UART0_TX
+            int "UART0 TX (консоль, лог и загрузчик)"
+            range -1 39
+            default 1
+        config GW_UART0_RX
+            int "UART0 RX (консоль)"
+            range -1 39
+            default 3
+        config GW_UART0_RTS
+            int "UART0 RTS"
+            range -1 39
+            default 22
+        config GW_UART1_TX
+            int "UART1 TX"
+            range -1 39
+            default 19
+        config GW_UART1_RX
+            int "UART1 RX"
+            range -1 39
+            default 18
+        config GW_UART1_RTS
+            int "UART1 RTS"
+            range -1 39
+            default 21
+        config GW_UART2_TX
+            int "UART2 TX"
+            range -1 39
+            default 17
+        config GW_UART2_RX
+            int "UART2 RX"
+            range -1 39
+            default 16
+        config GW_UART2_RTS
+            int "UART2 RTS"
+            range -1 39
+            default 23
+    endmenu
 
     config TEST_STRING
             string "test string config parameter"

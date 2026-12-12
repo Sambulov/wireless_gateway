@@ -2,6 +2,7 @@
 <html>
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Innovert — частотный преобразователь</title>
     <meta charset="UTF-8">
     <style>
         *, *::before, *::after { box-sizing: border-box; }
@@ -206,8 +207,8 @@
     <label>Адрес MB:&nbsp;<input type="number" id="mb-addr" value="1" min="1" max="247" style="width:52px"></label>
     <label>UART:&nbsp;
         <select id="uart-sel">
-            <option value="4371">UART1 (0x1113)</option>
-            <option value="4387" selected>UART2 (0x1123)</option>
+            <option value="uart1.modbus">UART1</option>
+            <option value="uart2.modbus" selected>UART2</option>
         </select>
     </label>
     <button onclick="reconnectWs()">Переподключить</button>
@@ -691,7 +692,7 @@ class InnovertIDDXXX21E {
             val = reg.OPT?.SCALE ? Math.round(fval * reg.OPT.SCALE) : Math.round(fval);
         }
 
-        const req = `{"FID":${getMbFid()},"FLAGS":0,"SID":${nextSid()},"ARG":{"FN":6,"ADR":${getMbAddr()},"RA":${addr},"RVC":${val}}}`;
+        const req = `{"FID":${JSON.stringify(getMbFid())},"SID":${nextSid()},"ARG":{"FN":6,"ADR":${getMbAddr()},"RA":${addr},"RVC":${val}}}`;
         if (this.websocket?.readyState === WebSocket.OPEN) {
             this.websocket.send(req);
         } else {
@@ -707,10 +708,11 @@ class InnovertIDDXXX21E {
             setWsStatus(true);
             console.log('Innovert connected');
             sendUartConfig();
-            this.subscribeRegs();
+            this.startPolling();
         };
         this.websocket.onclose = () => {
             setWsStatus(false);
+            this.stopPolling();
             console.log('Innovert disconnected, retrying…');
             setTimeout(() => this.runExchange(), 500);
         };
@@ -720,14 +722,22 @@ class InnovertIDDXXX21E {
 
     wsMessage(e) {
         const obj = JSON.parse(e.data);
-        const fid = parseInt(obj.FID, 16);
-        if (fid === 0x1010 || fid === 0x1020) { console.log('UART CNF', obj.ARG); return; }
-        if (fid === getMbFid()) { this.modbusHandler(obj.ARG); }
+        const fid = obj.FID;              // имя FID, как его шлёт шлюз
+        if (fid === 'uart1.config' || fid === 'uart2.config') { console.log('UART CNF', obj.ARG); return; }
+        if (fid === getMbFid()) {
+            // Ответ — по SID своему запросу: значения раскладываются от RA
+            // ЗАПРОСА (в ответе RTU на чтение адреса нет), место в окне
+            // освобождается и тут же уходит следующий диапазон.
+            const p = this._pending?.get(obj.SID);
+            if (!p) return;
+            this._pending.delete(obj.SID);
+            if (obj.ARG && !obj.ARG.ERR) this.modbusHandler(obj.ARG, p.s);
+            this.pollTick();
+        }
     }
 
-    modbusHandler(arg) {
-        if (arg?.RA == null || !arg?.RC || !arg?.RD) return;
-        const start  = arg.RA;
+    modbusHandler(arg, start) {
+        if (start == null || !arg?.RC || !arg?.RD) return;
         const count  = arg.RC;
         const values = arg.RD.map(x => parseInt(x));
         for (let i = 0; i < count && i < values.length; i++) {
@@ -737,9 +747,43 @@ class InnovertIDDXXX21E {
         this.updateRegistersTable();
     }
 
-    subscribeRegs() {
-        const fid  = getMbFid();
-        const addr = getMbAddr();
+    // Опрос — со стороны страницы: шлюз запросы сам не повторяет (RDL в
+    // протоколе нет). Диапазоны идут по кругу, в полёте — не больше
+    // POLL_WINDOW (очередь порта шлюза — 8 запросов, остальное он отвергает
+    // «занято»). Ответ освобождает место; запрос без ответа дольше
+    // POLL_STALE_MS считается потерянным.
+    startPolling() {
+        this.stopPolling();
+        this._ranges  = this.buildRanges();
+        this._next    = 0;
+        this._pending = new Map();                // SID ответа → {s, n, at}
+        this._pollTimer = setInterval(() => this.pollTick(), POLL_PERIOD_MS);
+        this.pollTick();
+    }
+
+    stopPolling() {
+        if (this._pollTimer) clearInterval(this._pollTimer);
+        this._pollTimer = null;
+    }
+
+    pollTick() {
+        if (this.websocket?.readyState !== WebSocket.OPEN || !this._ranges?.length) return;
+        const now = Date.now();
+        for (const [sid, p] of this._pending)
+            if (now - p.at > POLL_STALE_MS) this._pending.delete(sid);
+        while (this._pending.size < POLL_WINDOW) {
+            const r = this._ranges[this._next];
+            this._next = (this._next + 1) % this._ranges.length;
+            const sid = nextSid();
+            this._pending.set('0x' + sid.toString(16).padStart(8, '0'), { s: r.s, n: r.n, at: now });
+            this.websocket.send(JSON.stringify({ FID: getMbFid(), SID: sid,
+                ARG: { AWT: 500, FN: 3, ADR: getMbAddr(), RA: r.s, RVC: r.n } }));
+            if (this._pending.size >= this._ranges.length) break;   // все и так в полёте
+        }
+    }
+
+    // Диапазоны подряд идущих регистров карты (не длиннее 100).
+    buildRanges() {
         const addrs = [...this._regMap.keys()].sort((a, b) => a - b);
         const ranges = [];
         let s = addrs[0], e = addrs[0];
@@ -749,10 +793,7 @@ class InnovertIDDXXX21E {
         }
         ranges.push({s, n: e - s + 1});
 
-        for (const {s, n} of ranges) {
-            const req = `{"FID":${fid},"FLAGS":4,"SID":${nextSid()},"ARG":{"AWT":500,"RDL":250,"FN":3,"ADR":${addr},"RA":${s},"RVC":${n}}}`;
-            if (this.websocket?.readyState === WebSocket.OPEN) this.websocket.send(req);
-        }
+        return ranges;
     }
 }
 
@@ -805,8 +846,9 @@ class Gauge {
 
 // ── Helpers ───────────────────────────────────────────────────
 
-function getMbFid()  { return parseInt(document.getElementById('uart-sel').value); }
-function getCnfFid() { return getMbFid() === 0x1113 ? 0x1010 : 0x1020; }
+// FID — имена: "uartN.modbus" и "uartN.config" (N — аппаратный порт)
+function getMbFid()  { return document.getElementById('uart-sel').value; }
+function getCnfFid() { return getMbFid().replace('.modbus', '.config'); }
 function getMbAddr() { return parseInt(document.getElementById('mb-addr').value) || 1; }
 
 let _sid = 1;
@@ -825,19 +867,23 @@ function sendUartConfig() {
         SB:  parseInt(document.getElementById('uart-sb').value),
     };
     if (x?.websocket?.readyState === WebSocket.OPEN)
-        x.websocket.send(JSON.stringify({ FID: getCnfFid(), FLAGS: 0, SID: nextSid(), ARG: arg }));
+        x.websocket.send(JSON.stringify({ FID: getCnfFid(), SID: nextSid(), ARG: arg }));
 }
 
 function reconnectWs() {
     if (x?.websocket) { x.websocket.onclose = null; x.websocket.close(); }
+    x?.stopPolling();
     setWsStatus(false);
     x.runExchange();
 }
 
 // ── Init ──────────────────────────────────────────────────────
 
-const WS_PORT = 81; // must match Kconfig CONFIG_WEB_SOCKET_SERVER_PORT
-const gateway = `ws://${window.location.hostname}:${WS_PORT}/ws`;
+const WS_PORT = (window.location.port === '8080') ? '8081' : 81; // под QEMU WS проброшен на 8081
+const POLL_PERIOD_MS = 300;   // как часто проверять окно опроса
+const POLL_STALE_MS  = 2000;  // запрос без ответа дольше — считаем потерянным
+const POLL_WINDOW    = 4;     // запросов опроса в полёте (очередь порта шлюза — 8)
+const gateway = `ws://${window.location.hostname}:${WS_PORT}/api`;
 const gauge_fb  = new Gauge('160px', 'Hz',  '—', '#3b82f6');
 const gauge_rpm = new Gauge('160px', 'RPM', '—', '#8b5cf6');
 const gauge_i   = new Gauge('160px', 'A',   '—', '#f59e0b');

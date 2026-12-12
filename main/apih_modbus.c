@@ -1,104 +1,218 @@
 
-#include "app.h"
+#include <stdio.h>
+
+#ifdef APIH_HOST_TEST
+/* хостовые тесты собирают службу без ESP-IDF: тень app.h (tests/unit/stubs) */
+#  include "apih_sys_app_types.h"
+#else
+#  include "app.h"
+#endif
 #include "uart.h"
-#include "cJSON_helpers.h"
-#include "web_api.h"
+#include "GwJson.h"
+#include "api.h"
+#include "platform.h"
+#include "ModBusHelpers.h"
 
 #define MB_PAYLOAD_SIZE    255
 #define MB_DEFAULT_AWT_MS  500
+/* предел ожидания ответа: awt хранится в uint16 вместе с запасом +500 мс */
+#define MB_AWT_MAX_MS      60000
+
+/* токенов на разбор ARG (в куче, по потребности): ADR/FN/RA/RVC/AWT и до 123
+ * значений RD (предел кадра записи) с запасом; больше — отказ разбора */
+#define MB_ARG_MAX_TOKENS  160
 
 static uint32_t mb_timer_fn(const void *ctx) {
     (void)ctx;
-    return xTaskGetTickCount() * portTICK_PERIOD_MS;
+    return platform_ticks_to_ms(platform_tick());
 }
 
+/* приём: байты линии библиотеке отдаёт mb_rx_handler, в интерфейсе — передача и
+ * таймер */
 static const modbus_iface_t mb_iface = {
-    .pfRead  = gw_uart_read,
     .pfWrite = gw_uart_write,
     .pfTimer = mb_timer_fn,
 };
 
+typedef struct mb_call_ctx mb_call_ctx_t;
+
+/* порт и его очередь запросов: голова очереди отдаётся драйверу, когда он
+ * освободится, поэтому важен порядок прихода, а не «кто просит» */
 typedef struct {
-    modbus_t          mb;
-    uint8_t           payload[MB_PAYLOAD_SIZE];
-    queue_handle_t    queue;
+    modbus_t           mb;
+    uint8_t            payload[MB_PAYLOAD_SIZE];
     struct app_uart_t *app_uart;
-    int               port_no;
+    int                port_no;
+    delegate_t         rx_delegate;
+    mb_call_ctx_t     *head;
+    mb_call_ctx_t     *tail;
+    uint8_t            queue_len;
+    mb_call_ctx_t     *active;       /* чья транзакция сейчас на линии */
 } modbus_worker_t;
 
-typedef struct {
-    modbus_frame_t    frame;
-    uint8_t           data[MB_PAYLOAD_SIZE];
-    volatile uint8_t  done;
-} mb_cb_ctx_t;
+/* сколько запросов порт держит в очереди: каждый — контекст в куче, копить их
+ * бесконечно нельзя. Кто не влез — получает отказ «занято» и может повторить. */
+#define MB_QUEUE_MAX 8
+
+/* отказы каркаса в ответе клиенту; ERR в кадре прибора — другое: код исключения
+ * прибора */
+#define MB_ERR_BUSY    5
+#define MB_ERR_TIMEOUT 4
+#define MB_ERR_START   3
+#define MB_ERR_ARG     2
+#define MB_ERR_MEM     1
+
+/* Состояние одного вызова API: разобранный запрос и место в очереди порта.
+ * Живёт в контексте вызова, который принадлежит обработчику. Ответ клиенту
+ * формирует и отправляет драйвер из своего колбэка: api_call_send_arg берёт ядро из
+ * дескриптора вызова, поэтому ядро обработчику не нужно. */
+#define MB_CTX_MAGIC 0x4d424354u   /* 'MBCT' — признак своего контекста */
+
+struct mb_call_ctx {
+    uint32_t         magic;
+    void            *call;                      /* NULL — вызов уже снят ядром */
+    modbus_worker_t *worker;
+    modbus_frame_t   req;
+    uint8_t          wr_buf[MB_PAYLOAD_SIZE];
+    uint16_t         awt_ms;
+    uint32_t         deadline;                  /* тики платформы */
+    mb_call_ctx_t   *next;
+    uint8_t          queued;
+    volatile uint8_t done;                      /* драйвер ответил, ответ отправлен */
+};
 
 static modbus_worker_t mb_workers[2];
-static queue_handle_t  mb_queues[2];
 
-queue_handle_t get_modbus_worker_queue(uint32_t fid) {
-    if (fid == ESP_WS_API_UART1_MODBUS_REQ) return mb_queues[0];
-    if (fid == ESP_WS_API_UART2_MODBUS_REQ) return mb_queues[1];
-    return NULL;
-}
+static void send_mb_frame(void *call, modbus_frame_t *f, const modbus_frame_t *req);
+static void send_mb_error(void *call, int code);
 
-static void mb_on_complete(modbus_t *mb, void *ctx, modbus_frame_t *frame) {
+
+/* Колбэк драйвера: транзакция закончилась (ответ, ошибка прибора или таймаут).
+ * Здесь уходит ответ клиенту и ставится отметка done, по которой обработчик
+ * сообщит ядру API, что вызов обработан: ядро либо закроет его, либо повторит. */
+static void mb_on_complete(modbus_frame_t *frame, modbus_t *mb, void *ctx) {
     (void)mb;
-    mb_cb_ctx_t *cb = (mb_cb_ctx_t *)ctx;
-    if (frame) {
-        cb->frame = *frame;
-        if (frame->pucData && frame->ucBufferSize > 0) {
-            uint8_t sz = frame->ucBufferSize < MB_PAYLOAD_SIZE ? frame->ucBufferSize : MB_PAYLOAD_SIZE;
-            memcpy(cb->data, frame->pucData, sz);
-            cb->frame.pucData = cb->data;
-        } else {
-            cb->frame.pucData = NULL;
-        }
-    } else {
-        memset(&cb->frame, 0, sizeof(modbus_frame_t));
-    }
-    cb->done = 1;
-}
+    mb_call_ctx_t *c = (mb_call_ctx_t *)ctx;
+    if (!c || c->magic != MB_CTX_MAGIC)
+        return;
 
-static void send_mb_msg(int id, int fid, const char *json_str, size_t len) {
-    webapi_msg_t msg;
-    msg.id  = id;
-    msg.fid = fid;
-    if (json_str && len > 0) {
-        msg.data = malloc(len + 1);
-        if (msg.data) {
-            memcpy(msg.data, json_str, len);
-            msg.data[len] = '\0';
-            msg.len = len;
-        } else {
-            msg.data = NULL;
-            msg.len  = 0;
-        }
+    if (c->worker && c->worker->active == c)
+        c->worker->active = NULL;
+
+    if (c->call) {
+        send_mb_frame(c->call, frame, &c->req);
+        c->done = 1;
     } else {
-        msg.data = NULL;
-        msg.len  = 0;
-    }
-    if (queue_send(get_ws_worker_queue(), &msg, pdMS_TO_TICKS(100)) != pdPASS) {
-        ESP_LOGW(TAG, "ws queue full, dropping mb response id:%d", id);
-        free(msg.data);
+        /* Вызов сняли, пока транзакция шла: ответ отправлять некому, а
+         * обработчик этого контекста уже не получит — освобождаем здесь. */
+        free(c);
     }
 }
 
-static void send_mb_error(int id, int fid, int code) {
+static void mb_queue_push(modbus_worker_t *w, mb_call_ctx_t *c) {
+    c->next   = NULL;
+    c->queued = 1;
+    if (w->tail) w->tail->next = c;
+    else         w->head = c;
+    w->tail = c;
+    w->queue_len++;
+}
+
+static void mb_queue_pop(modbus_worker_t *w) {
+    mb_call_ctx_t *c = w->head;
+    if (!c) return;
+    w->head = c->next;
+    if (w->tail == c) w->tail = NULL;
+    c->next   = NULL;
+    c->queued = 0;
+    if (w->queue_len) w->queue_len--;
+}
+
+static void mb_queue_remove(modbus_worker_t *w, mb_call_ctx_t *c) {
+    mb_call_ctx_t **pp = &w->head;
+    while (*pp) {
+        if (*pp == c) {
+            *pp = c->next;
+            if (w->tail == c) {                 /* хвост пересчитываем */
+                w->tail = w->head;
+                while (w->tail && w->tail->next) w->tail = w->tail->next;
+            }
+            c->next   = NULL;
+            c->queued = 0;
+            if (w->queue_len) w->queue_len--;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+/* отдать голову очереди драйверу; 0 — драйвер занят, вызов подождёт такта */
+static uint8_t mb_worker_start(modbus_worker_t *w) {
+    mb_call_ctx_t *c;
+    uint16_t tid;
+    for (;;) {
+        c = w->head;
+        if (!c || modbus_busy(&w->mb))
+            return 0;
+
+        modbus_reset(&w->mb);
+        tid = modbus_request(&w->mb, &c->req, mb_on_complete, c, c->awt_ms);
+        if (tid)
+            break;
+        /* Линия только что сброшена, значит отказ — не «занято», а кадр, который
+         * драйвер собрать не может (код функции вне его таблицы). Ждать нечего:
+         * запрос снимаем с отказом, иначе он навсегда занял бы голову очереди, а
+         * линию — следующему. Контекст освободит обработчик по done. */
+        mb_queue_pop(w);
+        if (c->call) send_mb_error(c->call, MB_ERR_START);
+        c->done = 1;
+    }
+
+    mb_queue_pop(w);
+    w->active = c;
+    /* Таймаут транзакции считается от её начала: пока вызов ждал линию, его
+     * время не должно сгорать (иначе последний в очереди не успевает). */
+    c->deadline = platform_tick() + platform_ms_to_ticks(c->awt_ms + 500);
+    /* Кадр уходит в линию сразу, не дожидаясь следующего такта. */
+    modbus_work(&w->mb);
+    return 1;
+}
+
+static void mb_rx_handler(void *trigger, void *sender, void *context) {
+    (void)sender;
+    modbus_worker_t *w = (modbus_worker_t *)context;
+    gw_uart_event_data_t *ev = (gw_uart_event_data_t *)trigger;
+    if (w && ev && ev->buf && ev->size) {
+        modbus_receive_data(&w->mb, ev->buf, (uint16_t)ev->size, ev->b_end);
+    }
+}
+
+static void send_mb_msg(void *call, const char *json_str, size_t len) {
+    if (json_str && len > 0)
+        api_call_send_arg(call, json_str, (uint32_t)len);
+}
+
+static void send_mb_error(void *call, int code) {
     char tmp[24];
     int  len = snprintf(tmp, sizeof(tmp), "{\"ERR\":%d}", code);
-    send_mb_msg(id, fid, tmp, len);
+    send_mb_msg(call, tmp, len);
 }
 
-static void format_and_send_mb_response(int id, int fid, mb_cb_ctx_t *cb) {
-    modbus_frame_t *f = &cb->frame;
+/* req — запрос этой транзакции: адрес регистра берётся из него. В ответе RTU
+ * на чтение адреса нет вовсе (функция, число байт, данные), и поле кадра
+ * ответа — не адрес, а ноль: клиент, раскладывающий значения по RA, писал бы
+ * каждый диапазон в регистры с нуля. */
+static void send_mb_frame(void *call, modbus_frame_t *f, const modbus_frame_t *req) {
+    modbus_frame_t zero = {0};
+    if (!f) f = &zero;                 /* драйвер не дал кадр — отвечаем пустым */
     uint8_t code = 0, amount = 0, size = 0;
-    uint8_t *regs = modbus_frame_data(f, &code, &amount, &size);
+    uint8_t *regs = pucModbusExtructFrameData(f, &code, &amount, &size);
 
-    /* Estimate buffer: header ~80 bytes + per-register up to 7 bytes each */
+    /* запас под заголовок ~80 байт и до 9 байт на регистр в ответе */
     size_t buf_sz = 96 + (amount > 0 ? (size_t)(amount) * 9 : 0);
     char  *buf    = malloc(buf_sz);
     if (!buf) {
-        send_mb_error(id, fid, 1);
+        send_mb_error(call, MB_ERR_MEM);
         return;
     }
 
@@ -108,7 +222,7 @@ static void format_and_send_mb_response(int id, int fid, mb_cb_ctx_t *cb) {
         f->ucAddr,
         (unsigned)(f->ucFunc & ~MODBUS_ERROR_FLAG),
         code,
-        f->usRegAddr,
+        req ? req->usRegAddr : f->usRegAddr,
         amount,
         is_err);
 
@@ -117,9 +231,8 @@ static void format_and_send_mb_response(int id, int fid, mb_cb_ctx_t *cb) {
             if (i > 0 && off < (int)buf_sz - 1)
                 buf[off++] = ',';
             if (size == 2) {
-                /* modbus_frame_data() already byte-swapped each word to host
-                 * (little-endian) order — read as LE, not BE */
-                uint16_t v = (uint16_t)regs[i * 2] | ((uint16_t)regs[i * 2 + 1] << 8);
+                /* Регистры идут старшим байтом вперёд — как в линии. */
+                uint16_t v = ((uint16_t)regs[i * 2] << 8) | (uint16_t)regs[i * 2 + 1];
                 off += snprintf(buf + off, buf_sz - off, "%u", v);
             } else {
                 off += snprintf(buf + off, buf_sz - off, "%u", (unsigned)regs[i]);
@@ -133,171 +246,289 @@ static void format_and_send_mb_response(int id, int fid, mb_cb_ctx_t *cb) {
         buf[off]   = '\0';
     }
 
-    send_mb_msg(id, fid, buf, off);
+    send_mb_msg(call, buf, off);
     free(buf);
 }
 
-static void handle_modbus_msg(modbus_worker_t *w, webapi_msg_t *msg) {
-    if (!msg->data || !msg->len) {
-        send_mb_error(msg->id, msg->fid, 2);
-        return;
+/* Разбор ARG запроса. Возвращает 1, если запрос готов к выдаче драйверу, и 0,
+ * если разобрать не удалось (ответ об ошибке уже отправлен). */
+static uint8_t mb_call_parse(mb_call_ctx_t *ctx, uint8_t *data, uint32_t len) {
+    if (!data || !len) {
+        send_mb_error(ctx->call, MB_ERR_ARG);
+        return 0;
     }
 
-    cJSON *json = cJSON_ParseWithLengthOpts((char *)msg->data, msg->len, 0, 0);
-    if (!json) {
-        send_mb_error(msg->id, msg->fid, 2);
-        return;
+    /* разбор ARG — jsmn, без дерева и без памяти на элемент: слишком длинный
+     * список значений отвергается разбором, а не кучей */
+    gw_json_t json;
+    if (!gw_json_parse_heap(&json, (const char *)data, len, MB_ARG_MAX_TOKENS)) {
+        send_mb_error(ctx->call, MB_ERR_ARG);
+        return 0;
     }
 
     modbus_frame_t frame    = {0};
-    uint8_t        wr_buf[MB_PAYLOAD_SIZE] = {0};
+    /* Данные записи — сразу в буфер контекста вызова: кадр хранит указатель на
+     * них до конца транзакции (запрос может ждать линию в очереди), поэтому
+     * массив на стеке разбора не годится. */
+    uint8_t       *wr_buf   = ctx->wr_buf;
     uint32_t       awt_ms   = MB_DEFAULT_AWT_MS;
     uint8_t        parse_ok = 0;
 
     do {
-        uint32_t val;
-        if (!json_parse_int(json, "ADR", &val) || val > 255) break;
+        int32_t val;
+        if (!gw_json_int(&json, "ADR", &val) || val < 0 || val > 255) break;
         frame.ucAddr = (uint8_t)val;
 
-        if (!json_parse_int(json, "FN", &val) || val > 127) break;
+        if (!gw_json_int(&json, "FN", &val) || val < 0 || val > 127) break;
         frame.ucFunc = (uint8_t)val;
 
-        if (json_parse_int(json, "RA",  &val)) frame.usRegAddr       = (uint16_t)val;
-        if (json_parse_int(json, "RVC", &val)) frame.usRegValueCount = (uint16_t)val;
-        if (json_parse_int(json, "AWT", &val) && val > 0) awt_ms     = val;
+        /* Поля, которые есть, обязаны помещаться в свои разряды: молчаливое
+         * усечение адресовало бы не тот регистр, а AWT 65536 давал таймаут 0. */
+        uint8_t has_rvc = 0;
+        if (gw_json_int(&json, "RA", &val)) {
+            if (val < 0 || val > 0xFFFF) break;
+            frame.usRegAddr = (uint16_t)val;
+        }
+        if (gw_json_int(&json, "RVC", &val)) {
+            if (val < 0 || val > 0xFFFF) break;
+            frame.usRegValueCount = (uint16_t)val;
+            has_rvc = 1;
+        }
+        if (gw_json_int(&json, "AWT", &val) && val > 0) {
+            if (val > MB_AWT_MAX_MS) break;
+            awt_ms = (uint32_t)val;
+        }
 
-        cJSON *rd = cJSON_GetObjectItem(json, "RD");
-        if (rd && cJSON_IsArray(rd)) {
-            int n = cJSON_GetArraySize(rd);
-            if (n > 0) {
-                int stride = (frame.ucFunc == MB_FUNC_WRITE_COILS) ? 1 : 2;
-                if (n * stride > MB_PAYLOAD_SIZE) break;
-                frame.ucBufferSize  = (uint8_t)(n * stride);
-                frame.ucLengthCode  = frame.ucBufferSize;
-                frame.pucData = wr_buf;
-                cJSON *elem = rd->child;
-                for (int i = 0; i < n && elem; i++, elem = elem->next) {
-                    uint32_t v = (uint32_t)(int)elem->valueint;
-                    if (stride == 2) {
-                        wr_buf[i * 2]     = (v >> 8) & 0xff;
-                        wr_buf[i * 2 + 1] = v & 0xff;
-                    } else {
-                        wr_buf[i] = v & 0xff;
-                    }
+        int n;
+        if (gw_json_arr_len(&json, "RD", &n) && n > 0) {
+            int stride = (frame.ucFunc == MB_FUNC_WRITE_COILS) ? 1 : 2;
+            int32_t vmax = (stride == 2) ? 0xFFFF : 0xFF;
+            /* Кадр RTU записи: адрес, функция, RA, RVC, длина, данные, CRC —
+             * 7 + данные + 2 байта, и всё в буфер линии (255): FN 16 — до 123
+             * регистров, FN 15 — до 246 байт. Сверх — ошибка аргументов здесь,
+             * а не «не стартовал» после очереди. */
+            if (7 + n * stride + 2 > MB_PAYLOAD_SIZE) break;
+            /* Запись регистров: число в запросе — это число значений; не
+             * указано — берётся из них (иначе в кадре ушло бы 0). */
+            if (frame.ucFunc == MB_FUNC_WRITE_HOLDINGS) {
+                if (has_rvc && (frame.usRegValueCount != n)) break;
+                frame.usRegValueCount = (uint16_t)n;
+            }
+            frame.ucLengthCode = (uint8_t)(n * stride);
+            frame.pucData      = wr_buf;
+            int i;
+            for (i = 0; i < n; i++) {
+                int32_t v;
+                /* Нечисловое или не влезающее значение — отказ всего запроса,
+                 * а не ноль в регистре прибора. */
+                if (!gw_json_arr_int(&json, "RD", i, &v) || v < 0 || v > vmax) break;
+                uint32_t u = (uint32_t)v;
+                if (stride == 2) {
+                    wr_buf[i * 2]     = (u >> 8) & 0xff;
+                    wr_buf[i * 2 + 1] = u & 0xff;
+                } else {
+                    wr_buf[i] = u & 0xff;
                 }
             }
+            if (i < n) break;
         }
 
         parse_ok = 1;
     } while (0);
-
-    cJSON_Delete(json);
+    gw_json_release(&json);                 /* дальше документ не нужен */
 
     if (!parse_ok) {
-        send_mb_error(msg->id, msg->fid, 2);
-        return;
+        send_mb_error(ctx->call, MB_ERR_ARG);
+        return 0;
     }
 
-    mb_cb_ctx_t cb = {0};
-
-    gw_uart_lock_rx(&w->app_uart->desc);
-
-    /* Point the library's receive buffer at w->payload; cb copies it out in the callback */
-    w->payload[0] = 0; /* clear */
-    modbus_config_t cfg_update = {
-        .pxIface            = &mb_iface,
-        .pxRxContext        = &w->app_uart->desc,
-        .pxTxContext        = &w->app_uart->desc,
-        .pxTimerContext     = NULL,
-        .pucPayLoadBuffer   = w->payload,
-        .ucPayLoadBufferSize = MB_PAYLOAD_SIZE,
-        .rx_timeout         = (uint16_t)(awt_ms),
-        .tx_timeout         = (uint16_t)(awt_ms),
-        .bAsciiMode         = 0,
-        .bPduMode           = 0,
-    };
-    modbus_init(&w->mb, &cfg_update);
-
-    uint32_t tid = modbus_request(&w->mb, &frame, mb_on_complete, &cb);
-    if (!tid) {
-        gw_uart_unlock_rx(&w->app_uart->desc);
-        send_mb_error(msg->id, msg->fid, 3);
-        return;
-    }
-
-    TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(awt_ms + 500);
-    while (!cb.done && (int32_t)(xTaskGetTickCount() - deadline) < 0) {
-        modbus_work(&w->mb);
-        taskYIELD();
-    }
-
-    if (!cb.done) {
-        modbus_cancel_request(&w->mb, tid);
-        gw_uart_unlock_rx(&w->app_uart->desc);
-        send_mb_error(msg->id, msg->fid, 4);
-        return;
-    }
-
-    gw_uart_unlock_rx(&w->app_uart->desc);
-    format_and_send_mb_response(msg->id, msg->fid, &cb);
-}
-
-static uint8_t mb_api_handler(void *call, void **context, uint32_t pending,
-                               uint8_t *arg, uint32_t arg_len) {
-    (void)call; (void)context; (void)pending; (void)arg; (void)arg_len;
+    /* Линию здесь НЕ трогаем: сброс и настройка — в момент старта транзакции.
+     * Иначе разбор второго запроса сбрасывал бы линию под транзакцией первого. */
+    ctx->req       = frame;                 /* pucData уже указывает на ctx->wr_buf */
+    ctx->awt_ms    = (uint16_t)awt_ms;
+    ctx->done      = 0;
+    ctx->queued    = 0;
     return 1;
 }
 
-static void ws_modbus_task(void *param) {
-    modbus_worker_t *w = (modbus_worker_t *)param;
-    webapi_msg_t    *msg;
-    for (;;) {
-        if (queue_receive(w->queue, &msg, portMAX_DELAY) == pdPASS) {
-            handle_modbus_msg(w, msg);
-            free(msg->data);
-            free(msg);
+/* Обработчик по контракту API: data != NULL — запрос клиента (первичный или
+ * переопрос подписки), разбираем ARG и ставим вызов в очередь порта; data == NULL
+ * — такт работы, двигаем транзакцию и сообщаем ядру о завершении; call == NULL —
+ * вызов снимают, убираем его из очереди и освобождаем. Никаких ожиданий внутри:
+ * пока линия занята, обработчик возвращает TRUE. */
+static uint8_t mb_api_handler(void *call, void **context, uint8_t *data, uint32_t data_len) {
+    if (!call) {
+        mb_call_ctx_t *c = (mb_call_ctx_t *)*context;
+        /* в *context лежит либо наш контекст вызова, либо контекст регистрации
+         * (воркер порта): различить их можно только по метке */
+        if (c && c->magic == MB_CTX_MAGIC) {
+            if (c->worker) {
+                if (c->worker->active == c) {
+                    /* Транзакция уже на линии, а вызов снят: гасим её и
+                     * освобождаем контекст сразу. Ждать колбэк нельзя — после
+                     * сброса драйвер его не позовёт, а линия осталась бы
+                     * «занятой» мёртвой транзакцией. */
+                    modbus_worker_t *w = c->worker;
+                    modbus_reset(&w->mb);
+                    w->active = NULL;
+                    free(c);
+                    *context = w;             /* контекст регистрации — на место */
+                    return 0;
+                }
+                if (c->queued)
+                    mb_queue_remove(c->worker, c);
+            }
+            modbus_worker_t *w = c->worker;
+            free(c);
+            *context = w;                 /* контекст регистрации — на место */
         }
+        return 0;
     }
+
+    mb_call_ctx_t *c = (mb_call_ctx_t *)*context;
+
+    if (data != NULL) {
+        if (c && c->magic == MB_CTX_MAGIC) {
+            /* переопрос подписки: если запрос ещё в очереди или на линии, второй
+             * раз его не ставим — он уже будет выполнен */
+            if (c->queued || (c->worker && c->worker->active == c))
+                return 1;
+            c->done = 0;
+        } else {
+            c = calloc(1, sizeof(*c));
+            if (!c) {
+                send_mb_error(call, MB_ERR_MEM);
+                return 0;
+            }
+            c->magic  = MB_CTX_MAGIC;
+            c->call   = call;
+            c->worker = (modbus_worker_t *)*context;
+            *context  = c;
+        }
+
+        if (!mb_call_parse(c, data, data_len)) {
+            *context = c->worker;
+            free(c);
+            return 0;
+        }
+        if (c->worker->queue_len >= MB_QUEUE_MAX) {
+            platform_log_w(TAG, "modbus порт %d: очередь полна (%d)\n", c->worker->port_no, MB_QUEUE_MAX);
+            send_mb_error(call, MB_ERR_BUSY);
+            *context = c->worker;
+            free(c);
+            return 0;
+        }
+        mb_queue_push(c->worker, c);
+        /* Попробуем отдать драйверу сразу; если занят — очередь подождёт такта
+         * работы, а обработчик задачу не блокирует. */
+        mb_worker_start(c->worker);
+        return 1;
+    }
+
+    if (!c)
+        return 0;
+
+    if (c->done) {
+        /* Драйвер ответил и ответ уже ушёл клиенту: говорим ядру, что вызов
+         * обработан — закрыть его или повторить (подписка) решает оно. */
+        *context = c->worker;
+        free(c);
+        return 0;
+    }
+
+    modbus_worker_t *w = c->worker;
+
+    if (w->active == c) {
+        modbus_work(&w->mb);
+        if (c->done) {
+            *context = w;
+            free(c);
+            return 0;
+        }
+        if ((int32_t)(platform_tick() - c->deadline) >= 0) {
+            platform_log_w(TAG, "modbus: прибор не ответил на порту %d\n", w->port_no);
+            modbus_reset(&w->mb);
+            w->active = NULL;
+            if (c->call) send_mb_error(c->call, MB_ERR_TIMEOUT);
+            *context = w;
+            free(c);
+            return 0;
+        }
+        return 1;
+    }
+
+    /* Стоим в очереди: ждём без своего лимита по времени — вызов снимет ядро,
+     * если клиент отключится. Продвигаем очередь, когда линия освободилась. */
+    if (c->queued && w->head == c)
+        mb_worker_start(w);
+    return 1;
+}
+
+/* оба FID обязательны: порт, зарегистрированный молча, выглядел бы как «не
+ * отвечает» */
+static uint8_t mb_register(api_t *api) {
+    uint8_t ok = 1;
+    ok &= api_call_register(api, mb_api_handler, ESP_WS_API_UART1_MODBUS_REQ, &mb_workers[0]);
+    ok &= api_call_register(api, mb_api_handler, ESP_WS_API_UART2_MODBUS_REQ, &mb_workers[1]);
+    return ok;
 }
 
 esp_err_t ws_modbus_run(app_context_t *app) {
     for (int i = 0; i < 2; i++) {
+        /* Номер в имени FID — аппаратный, как у "uartN.tx/rx/config": воркер i
+         * обслуживает "uart{i+1}.modbus", то есть UART i+1 (UART0 — консоль).
+         * app->uart.port[] индексируется аппаратными номерами. */
+        int hw = i + 1;
         modbus_worker_t *w = &mb_workers[i];
-        w->app_uart = &app->uart.port[i];
-        w->port_no  = i;
+        w->app_uart = &app->uart.port[hw];
+        w->port_no  = hw;
 
         modbus_config_t cfg = {
-		//todo: ask if it is possible to simplify next 3 lines into pure r/w interface
-            .pxIface            = &mb_iface,
-            .pxRxContext        = &w->app_uart->desc,
-            .pxTxContext        = &w->app_uart->desc,
-            .pxTimerContext     = NULL,
-            .pucPayLoadBuffer   = w->payload,
+            .pxIface             = &mb_iface,
+            .pxTxContext         = &w->app_uart->desc,
+            .pxTimerContext      = NULL,
+            .pxRequestContext    = NULL,
+            .pucPayLoadBuffer    = w->payload,
             .ucPayLoadBufferSize = MB_PAYLOAD_SIZE,
-            .rx_timeout         = MB_DEFAULT_AWT_MS,
-            .tx_timeout         = MB_DEFAULT_AWT_MS,
-            .bAsciiMode         = 0,
-            .bPduMode           = 0,
+            .usTxTimeout         = MB_DEFAULT_AWT_MS,
+            .usRxTimeout         = MB_DEFAULT_AWT_MS,
+            .eMode               = MB_MODE_RTU,
+            .bIsServer           = 0,
+            .pfOnRequest         = NULL,
         };
 
         if (!modbus_init(&w->mb, &cfg)) {
-            ESP_LOGE(TAG, "modbus_init failed for port %d", i);
+            platform_log_w(TAG, "modbus_init failed for port %d\n", i);
             return ESP_FAIL;
         }
 
-        mb_queues[i] = queue_create(32, sizeof(void *));
-        w->queue = mb_queues[i];
+        app->uart.port[hw].proto_context = &w->mb;
 
-        app->uart.port[i].proto_context = &w->mb;
+        /* Байты линии приходят событиями UART — отдаём их библиотеке. */
+        w->rx_delegate.handler = mb_rx_handler;
+        w->rx_delegate.context = w;
+        gw_uart_on_receive_subscribe(&w->app_uart->desc, &w->rx_delegate);
     }
 
-    ws_server_register_fid_queue(ESP_WS_API_UART1_MODBUS_REQ, mb_queues[0]);
-    ws_server_register_fid_queue(ESP_WS_API_UART2_MODBUS_REQ, mb_queues[1]);
-
-    BaseType_t r0 = xTaskCreatePinnedToCore(ws_modbus_task, "ws_mb0", 4096,
-                                            &mb_workers[0], 5, NULL, tskNO_AFFINITY);
-    BaseType_t r1 = xTaskCreatePinnedToCore(ws_modbus_task, "ws_mb1", 4096,
-                                            &mb_workers[1], 5, NULL, tskNO_AFFINITY);
-
-    return (r0 == pdPASS && r1 == pdPASS) ? ESP_OK : ESP_FAIL;
+    /* Запросы к прибору идут через ядро API (оно зовёт обработчик и в такте
+     * работы), поэтому своей задачи и очереди здесь нет; контекст регистрации —
+     * воркер порта. Политики по интерфейсам у Modbus нет, поэтому оба FID
+     * регистрируются на ОБОИХ ядрах, а ответ уходит через то ядро, откуда пришёл
+     * вызов. */
+    if (!mb_register(app->api_ap) ||
+        ((app->api_sta != NULL) && !mb_register(app->api_sta))) {
+        platform_log_w(TAG, "не удалось зарегистрировать обработчики Modbus\n");
+        return ESP_FAIL;
+    }
+    return ESP_OK;
 }
+
+#ifdef APIH_HOST_TEST
+#include <string.h>
+
+/* Состояние портов статическое (как и на приборе): тесту нужен сброс между
+ * случаями. Байты линии тест подаёт через заглушку драйвера (подписка). */
+void apih_modbus_test_reset(void) {
+    memset(mb_workers, 0, sizeof(mb_workers));
+}
+#endif

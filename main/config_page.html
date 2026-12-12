@@ -1,0 +1,1946 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wireless Gateway — конфигурация</title>
+<style>
+    :root { --bg:#f1f5f9; --card:#fff; --line:#e2e8f0; --ink:#1e293b; --dim:#64748b;
+            --accent:#0f3460; --ok:#16a34a; --err:#dc2626; --warn:#d97706; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink);
+           font:14px/1.45 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+    .header { background:linear-gradient(90deg,#1a1a2e,#0f3460); color:#e2e8f0;
+              padding:10px 16px; display:flex; align-items:center; justify-content:center;
+              gap:10px; flex-wrap:wrap; }
+    .header h1 { font-size:16px; margin:0 6px 0 0; font-weight:600; }
+    .header a { color:#93c5fd; text-decoration:none; font-size:13px; }
+    .header a:hover { text-decoration:underline; }
+    /* Шапка без текста: состояние читается по значку, слова — в подсказке (title).
+     * .ok — работает/разрешено, .err — отказ, .wait — ждём, .dim — нет данных
+     * или действие недоступно (цвет значка приглушается). */
+    .hdr-icon { display:inline-flex; align-items:center; justify-content:center;
+                min-width:28px; height:26px; padding:0 7px; border-radius:8px; font-size:15px;
+                line-height:1; background:#334155; cursor:help; }
+    .hdr-icon.ok   { background:rgba(22,163,74,.32); }
+    .hdr-icon.err  { background:rgba(220,38,38,.38); }
+    .hdr-icon.wait { background:rgba(217,119,6,.35); }
+    .hdr-icon.dim  { background:#334155; filter:grayscale(1); opacity:.55; }
+    /* Интерфейс, через который открыта страница: словом AP или STA */
+    .hdr-text { display:inline-flex; align-items:center; justify-content:center; min-width:44px;
+                height:24px; padding:0 8px; border-radius:12px; font-size:12px; font-weight:600;
+                letter-spacing:.5px; background:#334155; color:#e2e8f0; cursor:help; }
+    .hdr-text.ok  { background:rgba(22,163,74,.35); }
+    .hdr-text.dim { opacity:.55; }
+    .wrap { max-width:1000px; margin:0 auto; padding:14px; display:flex;
+            flex-direction:column; gap:14px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; }
+    .card h2 { font-size:15px; margin:0 0 10px; color:var(--accent); }
+    .card h2 small { color:var(--dim); font-weight:400; font-size:12px; margin-left:6px; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:8px 18px; }
+    .kv { display:flex; justify-content:space-between; gap:10px; border-bottom:1px dashed var(--line);
+          padding:3px 0; }
+    .kv span:first-child { color:var(--dim); }
+    .kv span:last-child { font-family:ui-monospace, Menlo, Consolas, monospace; text-align:right; }
+    label.field { display:block; margin:8px 0 2px; color:var(--dim); font-size:12px; }
+    input[type=text], input[type=password] { width:100%; max-width:340px; padding:6px 8px;
+        border:1px solid #cbd5e1; border-radius:5px; font-size:13px; font-family:inherit; }
+    /* The native file picker is unstyled otherwise; both prefixes are needed,
+     * ::file-selector-button is the standard one. */
+    input[type=file] { width:100%; max-width:340px; padding:6px 8px; font-family:inherit; font-size:13px;
+        border:1px dashed #cbd5e1; border-radius:5px; background:#f8fafc; color:var(--dim); cursor:pointer; }
+    input[type=file]::file-selector-button,
+    input[type=file]::-webkit-file-upload-button { margin-right:10px; padding:5px 12px; font-family:inherit;
+        font-size:13px; border:1px solid var(--accent); border-radius:5px; background:var(--accent);
+        color:#fff; cursor:pointer; }
+    input[type=file]:hover::file-selector-button,
+    input[type=file]:hover::-webkit-file-upload-button { background:#164a80; }
+    input:focus { outline:2px solid var(--accent); border-color:transparent; }
+    input[type=checkbox] { width:15px; height:15px; margin:0; cursor:pointer; }
+    button { border:1px solid #cbd5e1; background:#f8fafc; border-radius:5px; padding:6px 12px;
+             font-size:13px; cursor:pointer; font-family:inherit; }
+    button:hover:not(:disabled) { background:#e2e8f0; }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+    button.primary:hover:not(:disabled) { background:#164a80; }
+    button.danger { background:#fee2e2; border-color:#fecaca; color:#991b1b; }
+    /* Кнопка-значок: слова живут в подсказке, а не на кнопке */
+    button.btn-icon { min-width:42px; padding:6px 10px; font-size:16px; line-height:1.1; }
+    .row { display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap; }
+    /* Сообщение занимает место, только когда в нём есть текст: иначе под
+     * карточкой оставался пустой подвал высотой в строку. */
+    .msg { margin-top:8px; font-size:13px; }
+    .msg:empty { display:none; }
+    .hint:empty { display:none; }
+    .msg.ok { color:var(--ok); } .msg.err { color:var(--err); } .msg.warn { color:var(--warn); }
+    .hint { color:var(--dim); font-size:12px; margin-top:6px; }
+    /* Значок «i»: подробности в подсказке, а не простынёй текста на странице */
+    .hint-icon { display:flex; align-items:baseline; gap:6px; }
+    /* Поле пароля с глазом: кнопка внутри поля, справа */
+    .pass { position:relative; display:inline-block; width:100%; max-width:340px; }
+    .pass input { padding-right:34px; }
+    .eye { position:absolute; right:4px; top:50%; transform:translateY(-50%); padding:2px 6px;
+           background:none; border:0; color:var(--dim); cursor:pointer; line-height:1; }
+    .eye:hover { color:var(--ink); }
+    .eye .slash { display:block; }        /* перечёркнут, пока пароль скрыт */
+    .eye.shown .slash { display:none; }   /* показан — черта уходит */
+    /* Поле с кнопкой-значком внутри: так устроены глаз пароля, сброс MAC и
+     * поиск сетей — кнопка не съедает отдельную строку. */
+    .field-btn { position:absolute; right:4px; top:50%; transform:translateY(-50%); padding:2px 6px;
+                 background:none; border:0; color:var(--dim); cursor:pointer; line-height:1; font-size:15px; }
+    .field-btn:hover:not(:disabled) { color:var(--ink); background:none; }
+    .field-btn.busy { opacity:.45; }
+    .wide { position:relative; display:inline-block; width:100%; max-width:340px; }
+    .wide input { padding-right:34px; }
+    /* Список найденных сетей: своя прокрутка, чтобы карточка не росла */
+    .scan-box { margin-top:10px; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+    .scan-box[hidden] { display:none; }
+    .scan-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 10px;
+                 background:#f8fafc; border-bottom:1px solid var(--line); font-size:12px; color:var(--dim); }
+    .scan-head button { padding:2px 8px; }
+    .scan-table { max-height:230px; overflow:auto; }
+    .scan-table td { padding:5px 8px; }
+    .scan-table tbody tr { cursor:pointer; }
+    .scan-table tbody tr:hover td { background:#eff6ff; }
+    .scan-table .num { font-family:ui-monospace, Menlo, Consolas, monospace; white-space:nowrap; }
+    .scan-table .auth { color:var(--dim); font-size:12px; }
+    /* Заменённый MAC: о том, что он включится после перезагрузки, говорит эта
+     * приписка рядом с текущим адресом, а не отдельный абзац. */
+    /* Подпись поля MAC: слева имя, справа текущий адрес и что изменит
+     * перезагрузка — одной строкой, без абзаца под полем. */
+    .mac-label { display:flex; justify-content:space-between; align-items:baseline; gap:8px; flex-wrap:wrap; }
+    .mac-label .cur { font-family:ui-monospace, Menlo, Consolas, monospace; color:var(--ink); }
+    .mac-label .cur.warn { color:var(--warn); cursor:help; }
+    /* Крестик «отвязаться от точки»: слова в подсказке, значка в строке хватает */
+    .link-btn { background:none; border:0; padding:0 2px; color:var(--dim); cursor:pointer;
+                font-size:12px; line-height:1; }
+    .link-btn:hover:not(:disabled) { background:none; color:var(--err); }
+    .info { cursor:help; font-size:13px; opacity:.8; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+    th { color:var(--dim); font-weight:600; font-size:12px; }
+    th.cb, td.cb { width:1px; white-space:nowrap; }
+    tr.selected td { background:#eff6ff; }
+    .size { color:var(--dim); font-family:ui-monospace, monospace; }
+    .crumbs { margin:2px 0 10px; font-size:13px; }
+    .crumbs a { color:var(--accent); text-decoration:none; }
+    .crumbs a:hover { text-decoration:underline; }
+    h3.sub { font-size:13px; margin:0 0 4px; color:var(--ink); }
+    h3.sub small { color:var(--dim); font-weight:400; font-size:12px; margin-left:6px; }
+    /* Interface blocks inside one card: a rule between them and air around the
+     * apply buttons, so neighbours never look glued together. */
+    .iface { margin-top:16px; padding-top:12px; border-top:1px solid var(--line); }
+    .iface:first-of-type { margin-top:4px; padding-top:0; border-top:0; }
+    .iface > button { margin-top:12px; }
+    label.inline { display:inline-flex; align-items:center; gap:5px; font-size:13px; }
+    /* Address fields only make sense for a static configuration */
+    .row.disabled { display:none; }
+    .empty { color:var(--dim); padding:10px 0; }
+    /* Индикатор активности режима: цветная точка + слово, счётчик клиентов рядом */
+    .state { display:flex; align-items:center; gap:9px; flex-wrap:wrap; margin:2px 0 8px; }
+    .state b { font-weight:600; }
+    .state .dim-text { font-weight:600; color:var(--dim); }
+    .state .hint { margin:0; }
+    .dot { width:10px; height:10px; border-radius:50%; background:#cbd5e1; flex:0 0 auto; }
+    .dot.on { background:var(--ok); box-shadow:0 0 0 3px rgba(22,163,74,.18); }
+    /* Место в файловой системе: полоска «занято/всего» с подписью */
+    .fsbar { margin-bottom:12px; }
+    .fsbar-top { display:flex; justify-content:space-between; gap:10px; font-size:12px; color:var(--dim); }
+    .fsbar-top b { color:var(--ink); font-family:ui-monospace, Menlo, Consolas, monospace; }
+    .fsbar-track { height:12px; margin:5px 0 4px; border-radius:6px; background:#e2e8f0; overflow:hidden; }
+    .fsbar-fill { height:100%; width:0; border-radius:6px; background:var(--ok);
+                  transition:width .3s ease; }
+    .fsbar-fill.warn { background:var(--warn); }
+    .fsbar-fill.err { background:var(--err); }
+    .fsbar-legend { display:flex; gap:16px; flex-wrap:wrap; font-size:12px; color:var(--dim); }
+    .fsbar-legend b { color:var(--ink); font-family:ui-monospace, Menlo, Consolas, monospace; }
+    /* Панель действий файлового менеджера: кнопки-значки и что выбрано на диске */
+    .toolbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .pick { color:var(--dim); font-size:12px; }
+    .pick b { color:var(--ink); font-family:ui-monospace, Menlo, Consolas, monospace; }
+    .hidden-file { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
+    .grow { flex:1 1 180px; }
+    /* Кнопки карточки — в правом нижнем углу (панель файлов это не касается:
+     * у неё свои значки слева). */
+    .actions { display:flex; justify-content:flex-end; gap:10px; margin-top:12px; }
+    /* Системная информация: две колонки и подписи без разрыва строки */
+    .kv-grid { grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); }
+    .kv-grid .kv span:first-child { white-space:nowrap; }
+    progress { width:100%; max-width:340px; height:14px; }
+    /* Модальное окно страницы: prompt/confirm браузера здесь не используются */
+    .modal-backdrop { position:fixed; inset:0; z-index:50; padding:16px; display:flex;
+                      align-items:center; justify-content:center; background:rgba(15,23,42,.45); }
+    .modal-backdrop[hidden] { display:none; }
+    .modal { width:100%; max-width:420px; padding:16px; background:var(--card);
+             border:1px solid var(--line); border-radius:10px; box-shadow:0 18px 40px rgba(15,23,42,.25); }
+    .modal h3 { margin:0 0 6px; font-size:15px; color:var(--accent); }
+    .modal .row.modal-buttons { align-items:center; justify-content:flex-end; margin-top:14px; }
+</style>
+</head>
+<body>
+<div class="header">
+    <h1>⚙ Wireless Gateway</h1>
+    <!-- Состояние шапки — три значка без слов: связь, MAC рабочего интерфейса,
+         разрешена ли настройка. Текст каждой — в подсказке. -->
+    <span class="hdr-icon dim" id="ws-status" role="img" tabindex="0"
+          title="Связи с устройством нет" aria-label="Связи с устройством нет">⇄</span>
+    <span class="hdr-text dim" id="mac-badge" tabindex="0"
+          title="Интерфейс, через который открыта страница: данных пока нет"
+          aria-label="Интерфейс, через который открыта страница: данных пока нет">—</span>
+    <span class="hdr-icon dim" id="access-icon" role="img" tabindex="0"
+          title="Проверяем, разрешена ли настройка…"
+          aria-label="Проверяем, разрешена ли настройка…">🔧</span>
+</div>
+
+<div class="wrap">
+
+    <!-- Устройство: только состояние (время работы, память) и обслуживание -->
+    <div class="card">
+        <h2>Устройство <small>состояние и обслуживание</small></h2>
+        <div class="grid kv-grid">
+            <div class="kv"><span>Время работы</span><span id="i-uptime">—</span></div>
+            <div class="kv"><span>Свободная память ОЗУ</span><span id="i-heap">—</span></div>
+            <div class="kv"><span>Прошивка</span><span id="fw-version">—</span></div>
+        </div>
+
+        <div class="iface">
+            <div class="actions">
+                <button class="primary" id="fw-upload"
+                        title="Обновить прошивку: выбрать файл .bin и сразу залить. Прошивка пишется во второй раздел и включается перезагрузкой; при ошибке проверки образа остаётся рабочей прежняя.">Обновить прошивку</button>
+                <button class="danger" id="reboot" title="Перезагрузить устройство">Перезагрузить</button>
+                <input type="file" id="fw-file" class="hidden-file" accept=".bin,application/octet-stream">
+            </div>
+            <progress id="fw-progress" value="0" max="100" style="display:none"></progress>
+            <div class="msg" id="fw-msg"></div>
+            <div class="msg" id="reboot-msg"></div>
+        </div>
+    </div>
+
+    <!-- Подключение: сеть, к которой подключается сам шлюз, и её текущее состояние -->
+    <div class="card">
+        <h2>Подключение <small>режим станции (STA)</small></h2>
+        <div class="state">
+            <span class="dot" id="sta-dot"></span>
+            <b id="sta-state">—</b>
+            <span class="hint" id="sta-state-hint">проверяем состояние…</span>
+        </div>
+        <!-- MAC интерфейса. Пустое поле — заводской адрес; подмена действует со
+             следующей загрузки: драйвер принимает новый адрес только на
+             остановленном радио, а гасить его на время правки нельзя — по нему
+             идёт эта же страница. -->
+        <div class="row" style="margin-top:8px">
+            <div class="grow">
+                <label class="field mac-label" for="sta-mac">MAC станции
+                    <b class="cur" id="i-mac-sta" title="Действующий MAC станции">—</b>
+                </label>
+                <div class="wide">
+                    <input type="text" id="sta-mac" maxlength="17" autocomplete="off" spellcheck="false"
+                           title="Пусто — заводской MAC. Другой адрес включится после перезагрузки.">
+                    <button type="button" class="field-btn" id="sta-mac-factory"
+                            title="Очистить поле: вернётся заводской MAC. Применяется кнопкой «Сохранить»"
+                            aria-label="Очистить поле: вернётся заводской MAC">↺</button>
+                </div>
+            </div>
+            <div class="grow">
+                <!-- В подписи поля — точка, выбранная из таблицы: у двух точек
+                     имя сети одно, различает их только этот адрес. -->
+                <label class="field mac-label" for="sta-ssid">Имя сети (SSID)
+                    <span id="sta-pin" hidden><b class="cur" id="sta-pin-bssid">—</b><button
+                        type="button" class="link-btn" id="sta-pin-clear"
+                        title="Не привязываться к точке: подключаться к любой с этим именем (берётся сильнейшая)"
+                        aria-label="Отвязаться от выбранной точки">✕</button></span>
+                </label>
+                <div class="wide">
+                    <input type="text" id="sta-ssid" maxlength="31" autocomplete="off" spellcheck="false">
+                    <button type="button" class="field-btn" id="sta-scan"
+                            title="Найти сети вокруг и подставить имя из списка. Скан занимает несколько секунд, связь на это время может просесть."
+                            aria-label="Найти сети вокруг">📶</button>
+                </div>
+            </div>
+            <div class="grow">
+                <label class="field" for="sta-pass">Пароль</label>
+                <div class="pass"><input type="password" id="sta-pass" maxlength="63" autocomplete="new-password"><button type="button" class="eye" id="sta-eye" title="Показать пароль" aria-label="Показать пароль"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><line class="slash" x1="3" y1="21" x2="21" y2="3" stroke="currentColor" stroke-width="2"/></svg></button></div>
+            </div>
+        </div>
+
+        <!-- Список сетей: только подсказка для поля имени — пароль по-прежнему
+             вводится руками. Строка заполняет «Имя сети». -->
+        <div class="scan-box" id="scan-box" hidden>
+            <div class="scan-head">
+                <span id="scan-head">Поиск сетей…</span>
+                <button type="button" id="scan-close" title="Закрыть список" aria-label="Закрыть список">✕</button>
+            </div>
+            <div class="scan-table">
+                <table>
+                    <thead><tr><th>Сеть</th><th>Уровень</th><th>Канал</th><th>Защита</th></tr></thead>
+                    <tbody id="scan-body"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="iface">
+            <h3 class="sub">Адрес <small>как шлюз получает IP в вашей сети</small></h3>
+            <div class="row">
+                <label class="inline"><input type="radio" name="sta-mode" value="dhcp" id="sta-mode-dhcp"> Автоматически (DHCP)</label>
+                <label class="inline"><input type="radio" name="sta-mode" value="static" id="sta-mode-static"> Статический адрес</label>
+                <span class="hint">сейчас: <b id="net-sta-addr">—</b></span>
+            </div>
+            <div class="row disabled" id="sta-static-fields">
+                <div><label class="field" for="net-sta-ip">IP-адрес</label>
+                     <input type="text" id="net-sta-ip" placeholder="192.168.1.50" autocomplete="off" spellcheck="false"></div>
+                <div><label class="field" for="net-sta-mask">Маска</label>
+                     <input type="text" id="net-sta-mask" placeholder="255.255.255.0" autocomplete="off" spellcheck="false"></div>
+                <div><label class="field" for="net-sta-gw">Шлюз</label>
+                     <input type="text" id="net-sta-gw" placeholder="192.168.1.1" autocomplete="off" spellcheck="false"></div>
+                <div><label class="field" for="net-sta-dns1">DNS 1</label>
+                     <input type="text" id="net-sta-dns1" placeholder="не задан" autocomplete="off" spellcheck="false"></div>
+                <div><label class="field" for="net-sta-dns2">DNS 2</label>
+                     <input type="text" id="net-sta-dns2" placeholder="не задан" autocomplete="off" spellcheck="false"></div>
+            </div>
+        </div>
+
+        <!-- Одна кнопка на всю карточку, внизу: и имя сети с паролем, и адрес -->
+        <div class="actions">
+            <button class="primary" id="sta-save">Сохранить</button>
+        </div>
+        <div class="msg" id="sta-msg"></div>
+    </div>
+
+    <!-- Точка доступа самого шлюза: активность режима и число клиентов -->
+    <div class="card">
+        <h2>Точка доступа <small>режим AP</small></h2>
+        <div class="state">
+            <span class="dot" id="ap-dot"></span>
+            <b id="ap-state">—</b>
+            <span class="hint">клиентов подключено: <b id="i-ap-clients">—</b></span>
+        </div>
+        <!-- MAC точки доступа: пустое поле — заводской адрес (см. карточку
+             «Подключение»). Смена адреса оборвёт связь с точкой доступа при
+             первой же перезагрузке, поэтому применяется только ею. -->
+        <div class="row" style="margin-top:8px">
+            <div class="grow">
+                <label class="field mac-label" for="ap-mac">MAC точки доступа
+                    <b class="cur" id="i-mac-ap" title="Действующий MAC точки доступа">—</b>
+                </label>
+                <div class="wide">
+                    <input type="text" id="ap-mac" maxlength="17" autocomplete="off" spellcheck="false"
+                           title="Пусто — заводской MAC. Другой адрес включится после перезагрузки.">
+                    <button type="button" class="field-btn" id="ap-mac-factory"
+                            title="Очистить поле: вернётся заводской MAC. Применяется кнопкой «Сохранить»"
+                            aria-label="Очистить поле: вернётся заводской MAC">↺</button>
+                </div>
+            </div>
+            <div class="grow">
+                <label class="field" for="ap-ssid">Имя точки доступа</label>
+                <input type="text" id="ap-ssid" maxlength="31" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="grow">
+                <label class="field" for="ap-pass">Пароль</label>
+                <div class="pass"><input type="password" id="ap-pass" maxlength="63" autocomplete="new-password"><button type="button" class="eye" id="ap-eye" title="Показать пароль" aria-label="Показать пароль"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><line class="slash" x1="3" y1="21" x2="21" y2="3" stroke="currentColor" stroke-width="2"/></svg></button></div>
+            </div>
+        </div>
+
+        <div class="iface">
+            <h3 class="sub">Адрес точки доступа <small>по нему к ней подключаются</small></h3>
+            <div class="row">
+                <div><label class="field" for="net-ap-ip">IP-адрес</label>
+                     <input type="text" id="net-ap-ip" placeholder="192.168.4.1" autocomplete="off" spellcheck="false"></div>
+                <div><label class="field" for="net-ap-mask">Маска</label>
+                     <input type="text" id="net-ap-mask" placeholder="255.255.255.0" autocomplete="off" spellcheck="false"></div>
+                <span class="hint">сейчас: <b id="net-ap-addr">—</b></span>
+            </div>
+        </div>
+
+        <!-- Одна кнопка на всю карточку, внизу: имя, пароль и адрес точки доступа -->
+        <div class="actions">
+            <button class="primary" id="ap-save">Сохранить</button>
+        </div>
+        <div class="msg" id="ap-msg"></div>
+    </div>
+
+    <!-- Файлы: место в файловой системе и файловый менеджер -->
+    <div class="card">
+        <h2>Файлы</h2>
+
+        <!-- Место в файловой системе вместо строки в «Устройстве»: занято/всего -->
+        <div class="fsbar">
+            <div class="fsbar-top">
+                <span>Файловая система</span>
+                <span id="fs-caption">—</span>
+            </div>
+            <div class="fsbar-track" id="fs-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+                 aria-valuenow="0" aria-label="Занято места в файловой системе">
+                <div class="fsbar-fill" id="fs-fill"></div>
+            </div>
+            <div class="fsbar-legend">
+                <span>занято <b id="fs-used">—</b></span>
+                <span>свободно <b id="fs-free">—</b></span>
+                <span>всего <b id="fs-total">—</b></span>
+            </div>
+        </div>
+
+        <div class="crumbs"><span class="hint">Каталог:</span> <span id="files-path">/</span></div>
+
+        <!-- Панель инструментов: только значки, слова — в подсказках -->
+        <div class="toolbar">
+            <button class="btn-icon" id="dl-btn" title="Скачать отмеченные файлы"
+                    aria-label="Скачать отмеченные файлы">⬇️</button>
+            <button class="btn-icon primary" id="up-btn" title="Загрузить файл: выбрать на компьютере и передать в текущий каталог порциями по 6 КБ. Имя берётся из имени файла; если такое имя занято, страница спросит подтверждение замены"
+                    aria-label="Загрузить выбранный файл в текущий каталог">⬆️</button>
+            <button class="btn-icon" id="mkdir-btn" title="Создать каталог в текущем каталоге"
+                    aria-label="Создать каталог в текущем каталоге">📁</button>
+            <button class="btn-icon" id="ren-btn" title="Переименовать: отметьте ровно один элемент"
+                    aria-label="Переименовать отмеченный элемент">✏️</button>
+            <button class="btn-icon danger" id="del-btn" title="Удалить отмеченное"
+                    aria-label="Удалить отмеченное">🗑️</button>
+            <button class="btn-icon" id="files-refresh" title="Обновить список каталога"
+                    aria-label="Обновить список каталога">🔄</button>
+            <input type="file" id="up-file" class="hidden-file">
+        </div>
+        <progress id="up-progress" value="0" max="100" style="display:none; margin-top:8px"></progress>
+
+        <div class="msg" id="files-msg"></div>
+        <table>
+            <thead><tr>
+                <th class="cb"><input type="checkbox" id="files-all" title="Отметить все в каталоге"
+                                      aria-label="Отметить все в каталоге"></th>
+                <th>Имя</th><th>Размер</th>
+            </tr></thead>
+            <tbody id="files-body"><tr><td colspan="3" class="empty">список пуст</td></tr></tbody>
+        </table>
+    </div>
+
+</div>
+
+<!-- Модальное окно страницы: имя каталога и новое имя, подтверждения удаления,
+     прошивки и перезагрузки. prompt() и confirm() браузера не используются. -->
+<div class="modal-backdrop" id="modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <h3 id="modal-title">Действие</h3>
+        <div class="hint" id="modal-text"></div>
+        <div id="modal-field">
+            <label class="field" for="modal-input">Имя</label>
+            <input type="text" id="modal-input" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="msg" id="modal-msg"></div>
+        <div class="row modal-buttons">
+            <button id="modal-cancel" type="button">Отмена</button>
+            <button class="primary" id="modal-ok" type="button">OK</button>
+        </div>
+    </div>
+</div>
+
+<script>
+const WS_PORT = 81;                         // CONFIG_WEB_SOCKET_SERVER_PORT
+/* Имена FID вместо кодов: подсистема.действие. */
+const FID = { STA:'wifi.sta', AP:'wifi.ap', INFO:'sys.info', REBOOT:'sys.reboot',
+              FILES:'sys.files', NET:'sys.net', MAC:'wifi.mac', SCAN:'wifi.scan',
+              FILE_WRITE:'sys.file.write', FILE_DELETE:'sys.file.delete',
+              FILE_RENAME:'sys.file.rename', FILE_MKDIR:'sys.file.mkdir',
+              FILE_RMDIR:'sys.file.rmdir', FW_BEGIN:'sys.fw.begin',
+              FW_WRITE:'sys.fw.write', FW_END:'sys.fw.end', FW_ABORT:'sys.fw.abort' };
+const MAX_UPLOAD = 500 * 1024;
+/* Сколько данных уходит в одной порции: 6 КБ — это 8 КБ base64, и запрос вместе
+ * с путём и обёрткой влезает в предел сообщения транспорта (16 КБ). */
+const FILE_CHUNK = 6 * 1024;
+/* Предел имени файла: CONFIG_LITTLEFS_OBJ_NAME_LEN = 64, то есть 63 символа. */
+const MAX_NAME = 63;
+/* Пределы обхода при рекурсивном удалении каталога: случайный клик по «Удалить»
+ * не должен молотить файловую систему без конца. */
+const DEL_MAX_ENTRIES = 200;
+const DEL_MAX_DEPTH = 8;
+
+const STATUS_TEXT = {
+    0x00000000: 'Готово',
+    0x00000004: 'Вызов не принят',
+    0x80000003: 'Некорректные данные',
+    0x80000006: 'Не хватило памяти',
+    0x80000007: 'Отказано: нужен ровно один клиент точки доступа',
+    0x80000008: 'Устройство уже занято другим сканом',
+    0x80000009: 'Скан не завершился вовремя',
+    0x8000000e: 'Обработчик не найден',
+    0x8000000f: 'Внутренняя ошибка',
+};
+
+const ERROR_TEXT = {
+    SSID: 'Некорректное имя сети',
+    PASS: 'Пароль должен быть 8–63 символа или пустым',
+    AP_CLIENTS: 'Смена настроек разрешена только при ровно одном клиенте точки доступа',
+    AP_ONLY: 'Wi-Fi настраивается только с точки доступа — подключитесь к ней и откройте её адрес',
+    WIFI: 'Wi-Fi отклонил настройки',
+    FS: 'Файловая система недоступна',
+    NOWS: 'Нет связи с устройством',
+    ARG: 'Устройство не поняло запрос',
+    PATH: 'Недопустимый путь к файлу',
+    FROM: 'Исходный файл не найден',
+    TO: 'Недопустимое новое имя',
+    OFFSET: 'Порядок порций нарушен — загрузка не завершена',
+    DATA: 'Порция данных повреждена при передаче — передайте файл заново',
+    SIZE: 'Файл больше 500 КБ',
+    SESSION: 'Заливка прошивки не идёт — начните передачу заново',
+    SEQ: 'Порядок порций прошивки нарушен — передайте файл заново',
+    MD5: 'Контрольная сумма образа не совпала — передайте файл заново',
+    IMAGE: 'Это не прошивка для этого прибора',
+    EXIST: 'Такое имя уже занято',
+    NOTEMPTY: 'Каталог не пуст — возможно, внутри скрытый файл «.имя.part» от оборванной загрузки',
+    IF: 'Непонятно, для какого интерфейса адрес',
+    MAC: 'Недопустимый MAC-адрес',
+    SCAN: 'Скан не запустился',
+    TIMEOUT: 'Скан не завершился вовремя',
+    BUSY: 'Устройство уже сканирует эфир — повторите через пару секунд',
+};
+
+let ws = null, sid = 1, apClients = null, fromAp = false, canConfigure = false;
+let apSsid = '', apIp = '', macSta = '', macAp = '', staSsid = '', staIp = '', staConnected = false;
+let staApBssid = '', staApRssi = '', staApCh = '';
+let rebootPending = false;
+/* MAC: что заказано (пусто — заводской адрес) и что стоит с завода. Нужны, чтобы
+ * сохранять адрес только при настоящем изменении и показывать состояние поля. */
+const macWant = { STA: '', AP: '' };
+const macFactory = { STA: '', AP: '' };
+/* Выбранная из таблицы точка: {ssid, bssid, rssi, ch}. Пусто — привязки нет,
+ * подключаемся к любой точке с этим именем (устройство возьмёт сильнейшую).
+ * Привязка живёт вместе с именем сети: сменили имя — привязка снимается. */
+let staPin = null;
+/* Действует ли привязка сейчас: устройство снимает её, если выбранной точки нет
+ * в эфире, — чтобы не остаться без связи. */
+let staPinActive = false;
+/* Выбор сделан на странице, но ещё не сохранён: подсказка не должна рассказывать
+ * про откат от ПРЕЖНЕГО выбора. */
+let staPinDirty = false;
+let scanBusy = false;
+const pending = new Map();                  // SID -> callback
+
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/* ── значки шапки ───────────────────────────────────────────────────────── *
+ * Текста в шапке нет: состояние показывает значок, а слова живут в подсказке
+ * (title) и в aria-label — для чтения с экрана. */
+
+function setIcon(id, glyph, cls, text) {
+    const el = $(id);
+    el.textContent = glyph;
+    el.className = 'hdr-icon' + (cls ? ' ' + cls : '');
+    el.title = text;
+    el.setAttribute('aria-label', text);
+}
+
+/* Связь — две оппозитные стрелки (⇄), состояний ровно два: есть и нет. */
+function setWsStatus(state) {
+    if (state === 'ok') {
+        setIcon('ws-status', '⇄', 'ok',
+                'Связь с устройством есть: страница получает данные по WebSocket');
+    } else {
+        setIcon('ws-status', '⇄', 'dim',
+                'Связи с устройством нет: WebSocket закрыт, подключение повторяется раз в секунду');
+    }
+}
+
+/* MAC интерфейса, через который открыта страница: с точки доступа — MAC точки
+ * доступа, из сети — MAC станции. Сам адрес ушёл в подсказку, а оба MAC видны
+ * в своих группах. */
+function updateHeaderMac() {
+    const mac = (fromAp ? macAp : macSta) || '';
+    /* Показываем СЛОВОМ, через какой интерфейс мы работаем: AP или STA. */
+    const badge = $('mac-badge');
+    if (!mac) {
+        badge.textContent = fromAp ? 'AP' : 'STA';
+        badge.className = 'hdr-text dim';
+        badge.title = fromAp
+            ? 'Страница открыта через точку доступа (AP): данных о MAC пока нет'
+            : 'Страница открыта через сеть, режим станции (STA): данных о MAC пока нет';
+        badge.setAttribute('aria-label', badge.title);
+        return;
+    }
+    /* Слово AP/STA остаётся, а MAC уходит в подсказку. */
+    badge.textContent = fromAp ? 'AP' : 'STA';
+    badge.className = 'hdr-text ok';
+    badge.title = fromAp
+        ? `Страница открыта через точку доступа (AP). MAC точки доступа: ${mac}`
+        : `Страница открыта через сеть, режим станции (STA). MAC станции: ${mac}`;
+    badge.setAttribute('aria-label', badge.title);
+}
+
+function connect() {
+    setWsStatus('wait');
+    ws = new WebSocket(`ws://${location.hostname}:${WS_PORT}/api`);
+    ws.onopen = () => { setWsStatus('ok'); refreshAll(); };
+    ws.onclose = () => {
+        setWsStatus('err');
+        if (!rebootPending) setTimeout(connect, 1000);
+    };
+    ws.onerror = () => setWsStatus('err');
+    ws.onmessage = e => {
+        let obj;
+        try { obj = JSON.parse(e.data); } catch (_) { return; }
+        const fid = obj.FID;
+        const arg = (obj.ARG && typeof obj.ARG === 'object') ? obj.ARG : {};
+        const sta = (typeof arg.STA === 'string') ? parseInt(arg.STA, 16) : null;
+
+        /* 0x5 = DELIVERED: ws_server acknowledges the call before the answer
+         * is produced by the system task — not a result, keep waiting. */
+        if (sta === 0x00000005) return;
+
+        const cb = pending.get(obj.SID);
+        if (cb) { pending.delete(obj.SID); cb(arg, sta); return; }
+        handleData(fid, arg);
+    };
+}
+
+function handleData(fid, arg) {
+    if (fid === FID.INFO)   return renderInfo(arg);
+    if (fid === FID.FILES)  return renderFiles(arg);
+    if (fid === FID.AP)     return renderAp(arg);
+    if (fid === FID.STA)    return renderSta(arg);
+    if (fid === FID.NET)    return renderNet(arg);
+    if (fid === FID.MAC)    return renderMac(arg);
+}
+
+function send(fid, arg, cb) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+        if (cb) cb({ ERR: 'NOWS', MSG: 'нет связи с устройством' }, null);
+        return;
+    }
+    const id = sid++ & 0xffff;
+    if (cb) pending.set('0x' + id.toString(16).padStart(8, '0'), cb);
+    ws.send(JSON.stringify({ FID: fid, SID: id, ARG: arg || {} }));
+}
+
+/* Ответ на свой вызов как обещание: файл передаётся порциями по очереди, и
+ * каждую следующую порцию можно слать только после ответа на предыдущую —
+ * устройство сверяет OFFSET с числом принятых байт. Ошибка связи приходит тем же
+ * путём (STA: null, ERR: 'NOWS'), поэтому ждать «вечного» обещания не придётся;
+ * на случай потерянного ответа (вызов мог не дойти) есть свой предел ожидания.
+ * Тем же путём идут и обходы дерева при рекурсивном удалении: ответ на такой
+ * вызов уходит в это обещание и список каталога на экране не перерисовывает. */
+function request(fid, arg, timeout_ms = 15000) {
+    return new Promise(resolve => {
+        let finished = false;
+        const finish = (resp, sta) => {
+            if (finished) return;
+            finished = true;
+            resolve({ resp, sta });
+        };
+        send(fid, arg, finish);
+        setTimeout(() => finish({ ERR: 'NOWS', MSG: 'устройство не ответило' }, null), timeout_ms);
+    });
+}
+
+function refreshAll() {
+    send(FID.INFO);
+    refreshFiles();
+    send(FID.STA);
+    send(FID.AP);
+    send(FID.NET);
+    send(FID.MAC);
+}
+
+/* ── device status ──────────────────────────────────────────────────────── */
+
+function fmtBytes(n) {
+    n = n || 0;
+    if (n < 1024) return n + ' Б';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' КБ';
+    return (n / 1024 / 1024).toFixed(2) + ' МБ';
+}
+
+function renderInfo(i) {
+    if (!i) return;
+    macSta = i.MAC_STA || '';
+    macAp = i.MAC_AP || '';
+    staSsid = i.STA_SSID || '';
+    staIp = i.STA_IP || '';
+    staConnected = (typeof i.STA_CONNECTED === 'boolean') ? i.STA_CONNECTED : !!staIp;
+    staApBssid = i.STA_BSSID || '';
+    staApRssi = (typeof i.STA_RSSI === 'number') ? i.STA_RSSI : '';
+    staApCh = (typeof i.STA_CH === 'number') ? i.STA_CH : '';
+    apIp = i.AP_IP || '';
+
+    $('i-mac-sta').textContent = macSta || '—';
+    $('i-mac-ap').textContent = macAp || '—';
+    $('i-uptime').textContent = fmtUptime(i.UPTIME);
+    $('i-heap').textContent = fmtBytes(i.HEAP);
+    setText('fw-version', i.FW_VERSION || '—');
+    apSsid = i.AP_SSID || apSsid;
+    if (typeof i.AP_CLIENTS === 'number') apClients = i.AP_CLIENTS;
+    fromAp = !!i.FROM_AP;
+    canConfigure = !!i.CAN_CONFIGURE;
+
+    renderStaState();
+    showPin();
+    renderApState();
+    updateHeaderMac();
+    applyAccess();
+    updateFsBar(i.FS_USED, i.FS_TOTAL);
+    if (!$('sta-ssid').value && i.STA_SSID) $('sta-ssid').value = i.STA_SSID;
+    if (!$('ap-ssid').value && i.AP_SSID) $('ap-ssid').value = i.AP_SSID;
+}
+
+/* Пишем текст только в существующие элементы: часть полей из разметки убрана
+ * (например, рассказ про разделы прошивки), и прямое обращение к null роняло
+ * всю функцию обновления — так уже было с ключиком настройки. */
+function setText(id, value) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+}
+
+function fmtUptime(sec) {
+    sec = Math.floor(sec || 0);
+    const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600);
+    const m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    if (d) return `${d} сут ${h} ч`;
+    if (h) return `${h} ч ${m} мин`;
+    if (m) return `${m} мин ${s} с`;
+    return `${s} с`;
+}
+
+/* ── место в файловой системе ───────────────────────────────────────────── *
+ * Данные приходят и в sys.info (FS_TOTAL/FS_USED), и в листинге sys.files
+ * (TOTAL/USED) — источник один и тот же, поэтому пишет кто пришёл. */
+
+function updateFsBar(used, total) {
+    if (typeof used !== 'number' || typeof total !== 'number' || total <= 0) return;
+    const free = Math.max(0, total - used);
+    const pct = Math.min(100, used / total * 100);
+    const fill = $('fs-fill');
+    fill.style.width = pct.toFixed(1) + '%';
+    fill.className = 'fsbar-fill' + (pct >= 92 ? ' err' : (pct >= 75 ? ' warn' : ''));
+    $('fs-bar').setAttribute('aria-valuenow', String(Math.round(pct)));
+    $('fs-caption').innerHTML = `занято <b>${fmtBytes(used)}</b> из <b>${fmtBytes(total)}</b>`
+                              + ` — ${pct.toFixed(0)} %`;
+    $('fs-used').textContent = fmtBytes(used);
+    $('fs-free').textContent = fmtBytes(free);
+    $('fs-total').textContent = fmtBytes(total);
+}
+
+/* ── station (STA) ──────────────────────────────────────────────────────── */
+
+/* Индикатор режима станции: адрес есть — режим активен, нет — серый и «не активен». */
+function renderStaState() {
+    const on = staConnected && !!staIp;
+    $('sta-dot').className = 'dot' + (on ? ' on' : '');
+    const state = $('sta-state');
+    state.textContent = on ? 'активен' : 'не активен';
+    state.className = on ? '' : 'dim-text';
+
+    /* К КАКОЙ точке подключились: у точек с одним именем различается только
+     * BSSID, поэтому показываем его и уровень — иначе выбор не проверить. */
+    const ap = staApBssid
+        ? ` · точка ${staApBssid}, ${staApRssi} дБм, канал ${staApCh}`
+        : '';
+    if (on) {
+        $('sta-state-hint').textContent = `подключено к сети ${staSsid || '—'}${ap}`;
+        return;
+    }
+    $('sta-state-hint').textContent = staSsid
+        ? `к сети ${staSsid} подключения нет, адрес не получен`
+        : 'сеть не задана — имя сети в поле ниже';
+}
+
+/* Привязка к точке: адрес в подписи поля, слова — в подсказке. Оранжевым —
+ * когда действующая точка другая: переключимся при следующем переподключении. */
+function showPin() {
+    const box = $('sta-pin');
+    if (!staPin || !staPin.bssid) { box.hidden = true; return; }
+    box.hidden = false;
+    const b = $('sta-pin-bssid');
+    b.textContent = staPin.bssid;
+    const same = staApBssid && (staApBssid === staPin.bssid);
+    b.className = 'cur' + (staApBssid && !same ? ' warn' : '');
+    /* Уровень берём из строки таблицы, а после перезагрузки страницы его нет —
+     * тогда годится текущий уровень связи, если подключены к этой же точке. */
+    const lvl = staPin.level
+        || ((same && staApRssi !== '') ? `${staApRssi} дБм` : 'уровень неизвестен');
+    if (staPinDirty) {
+        b.title = `Выбрана эта точка (${lvl}). Нажмите «Сохранить» — шлюз подключится `
+                + 'именно к ней; если её не окажется в эфире, он подключится к любой '
+                + 'другой с этим именем, чтобы не остаться без связи.';
+    } else if (same && staPinActive) {
+        b.title = `Шлюз подключён именно к этой точке (${lvl})`;
+    } else if (!staPinActive && staApBssid) {
+        b.title = `Выбранной точки не было в эфире (${lvl}), шлюз снял привязку и подключился `
+                + `к ${staApBssid}, чтобы не остаться без связи. Выбор сохранён в памяти: `
+                + 'следующая перезагрузка снова поищет выбранную точку.';
+    } else if (staApBssid) {
+        b.title = `Выбрана эта точка (${lvl}); сейчас шлюз на ${staApBssid} — переключится `
+                + 'на выбранную при следующем переподключении';
+    } else {
+        b.title = `Выбрана эта точка (${lvl})`;
+    }
+}
+
+function renderSta(s) {
+    if (!s) return;
+    if (document.activeElement !== $('sta-ssid')) $('sta-ssid').value = s.SSID || '';
+    /* Устройство помнит выбор в NVS — восстанавливаем его, например после
+     * перезагрузки страницы. */
+    if (s.BSSID_SET && s.BSSID && (!staPin || staPin.bssid !== s.BSSID))
+        staPin = { ssid: s.SSID || '', bssid: s.BSSID, level: '' };
+    if (!s.BSSID_SET) staPin = null;
+    if (typeof s.BSSID_ACTIVE === 'boolean') staPinActive = s.BSSID_ACTIVE;
+    staPinDirty = false;                    /* прибор подтвердил состояние */
+    showPin();
+    if (!s.PASS_HIDDEN && document.activeElement !== $('sta-pass')) $('sta-pass').value = s.PASS || '';
+    $('sta-pass').placeholder = s.PASS_HIDDEN ? 'скрыт — доступен только с точки доступа' : '';
+    if (typeof s.CLIENTS === 'number') apClients = s.CLIENTS;
+    if (typeof s.FROM_AP === 'boolean') fromAp = s.FROM_AP;
+    updateHeaderMac();
+    applyAccess();
+}
+
+/* Одна кнопка на карточку: сохраняем и имя сети с паролем, и способ получения
+ * адреса — раньше это были две отдельные кнопки в одной карточке. */
+$('sta-save').onclick = () => {
+    const ssid = $('sta-ssid').value.trim();
+    const pass = $('sta-pass').value;
+    if (!ssid) { msg('sta-msg', 'Укажите имя сети', 'err'); return; }
+    const mode = staMode();
+    const net = { IF: 'STA', MODE: mode };
+    if (mode === 'static') {
+        Object.assign(net, {
+            IP: $('net-sta-ip').value.trim(),
+            MASK: $('net-sta-mask').value.trim(),
+            GW: $('net-sta-gw').value.trim(),
+            DNS1: $('net-sta-dns1').value.trim(),
+            DNS2: $('net-sta-dns2').value.trim(),
+        });
+        if (!net.IP || !net.MASK) { msg('sta-msg', 'Укажите IP-адрес и маску', 'err'); return; }
+    }
+    msg('sta-msg', 'Сохраняем…', 'warn');
+    /* Привязка действительна только для того имени сети, для которого выбрана. */
+    const pin = (staPin && staPin.bssid && staPin.ssid === ssid) ? staPin.bssid : '';
+    send(FID.STA, { SSID: ssid, PASS: pass, BSSID: pin }, (resp, sta) => {
+        if (sta !== 0) { msg('sta-msg', describe(resp, sta), 'err'); return; }
+        send(FID.NET, net, (resp2, sta2) => {
+            if (sta2 !== 0) { msg('sta-msg', describe(resp2, sta2), 'err'); return; }
+            /* MAC уходит третьим вызовом и только если его правили */
+            saveMac('STA', (rmac, smac) => {
+                if (smac !== 0) {
+                    msg('sta-msg', describe(rmac, smac), 'err');
+                    send(FID.MAC);
+                    return;
+                }
+                /* Смена имени/пароля переподключает станцию — об этом говорит
+                 * ответ устройства (CHANGED/RECONNECT), а не догадка страницы. */
+                const staTail = (resp && resp.RECONNECT)
+                    ? ' Сеть изменена, ждём подключения…' : '';
+                msg('sta-msg', `Сохранено: сеть ${ssid}, адрес — `
+                    + (mode === 'static' ? net.IP : 'автоматически') + '.'
+                    + staTail + macSaved(rmac, 'STA'), 'ok');
+                send(FID.MAC);
+                setTimeout(refreshAll, 2000);
+            });
+        });
+    });
+};
+
+$('sta-eye').onclick = () => togglePass('sta-pass', 'sta-eye');
+
+/* Имя сети правят руками — привязка к точке относится к прежнему имени. */
+$('sta-ssid').addEventListener('input', () => {
+    if (staPin && $('sta-ssid').value.trim() !== staPin.ssid) { staPin = null; showPin(); }
+});
+
+/* ── access point (AP) ──────────────────────────────────────────────────── */
+
+/* Режим AP работает всегда, пока у него есть адрес: гашения режима ещё нет, но
+ * индикатор уже на месте — и рядом счётчик клиентов. */
+function renderApState() {
+    const on = !!apIp;
+    $('ap-dot').className = 'dot' + (on ? ' on' : '');
+    const state = $('ap-state');
+    state.textContent = on ? 'активна' : 'не активна';
+    state.className = on ? '' : 'dim-text';
+}
+
+function renderAp(a) {
+    if (!a) return;
+    if (document.activeElement !== $('ap-ssid')) $('ap-ssid').value = a.SSID || '';
+    if (!a.PASS_HIDDEN && document.activeElement !== $('ap-pass')) $('ap-pass').value = a.PASS || '';
+    $('ap-pass').placeholder = a.PASS_HIDDEN ? 'скрыт — доступен только с точки доступа' : '';
+    if (typeof a.CLIENTS === 'number') apClients = a.CLIENTS;
+    if (typeof a.FROM_AP === 'boolean') fromAp = a.FROM_AP;
+    updateHeaderMac();
+    applyAccess();
+}
+
+/* Wi-Fi configuration — both forms — is unlocked only for an AP client while
+ * exactly one station is associated; the device enforces the same rule.
+ * Слова, которые раньше занимали строку в верхней карточке, теперь живут
+ * подсказкой значка-гаечного ключа: он активен и цветной — настройка разрешена,
+ * приглушён — запрещена, а причина написана в его подсказке. */
+function applyAccess() {
+    $('i-ap-clients').textContent = (apClients === null) ? '—' : apClients;
+    /* Раньше здесь писался и второй элемент (ap-clients-hint) — после переверстки
+     * его нет, обращение к null роняло всю функцию, и значок настройки так и
+     * оставался в состоянии «проверяем». Пишем только в существующие элементы. */
+    const hint = $('ap-clients-hint');
+    if (hint) hint.textContent = (apClients === null) ? '—' : apClients;
+    /* Загрузка файла файлового менеджера доступна с любого интерфейса — как и
+     * остальные его действия (sys.files/sys.file.*). Настройки самого шлюза —
+     * только администратору точки доступа, поэтому в списке её нет. */
+    for (const id of ['sta-save', 'ap-save']) {
+        const b = $(id);
+        b.disabled = !canConfigure;
+        /* Причина недоступности — в подсказке самой кнопки, а не абзацем на странице. */
+        b.title = canConfigure
+            ? (b.title.split('. Недоступно')[0] || '')
+            : 'Недоступно: менять настройки можно только с точки доступа при ровно одном клиенте';
+        b.setAttribute('aria-label', b.title);
+    }
+    /* Прошивка — только администратору точки доступа. Так же решает и прибор:
+     * служба sys.fw.* зарегистрирована только на AP-ядре и принимает порции,
+     * пока на точке доступа ровно один клиент (apih_fw.c). Кнопка, которая
+     * заведомо получит отказ, доступной выглядеть не должна. Пока идёт передача,
+     * кнопка — «Отмена»: её вид и подсказку держит setFwBusy, трогать их нельзя.
+     * Перезагрузку это НЕ касается: она доступна с любого интерфейса
+     * (sys.reboot), её кнопка остаётся всегда. */
+    const fwUpload = $('fw-upload');
+    if (fwUpload && !fwBusy) {
+        fwUpload.disabled = !canConfigure;
+        fwUpload.title = canConfigure
+            ? (fwUpload.title.split('. Недоступно')[0] || '')
+            : 'Недоступно: прошивку можно обновить только с точки доступа при ровно одном клиенте';
+        fwUpload.setAttribute('aria-label', fwUpload.title);
+    }
+    /* То же для полей: пользователь видит, почему не может их править. */
+    for (const id of ['sta-ssid', 'sta-pass', 'ap-ssid', 'ap-pass',
+                      'net-sta-ip', 'net-sta-mask', 'net-sta-gw', 'net-sta-dns1', 'net-sta-dns2',
+                      'net-ap-ip', 'net-ap-mask', 'sta-mode-dhcp', 'sta-mode-static']) {
+        const f = $(id);
+        if (!f) continue;
+        f.disabled = !canConfigure;
+        f.title = canConfigure ? '' : 'Недоступно: менять настройки можно только с точки доступа при ровно одном клиенте';
+    }
+    /* Поля MAC — отдельно: у них своя постоянная подсказка, которую нельзя
+     * затирать пустой строкой. */
+    for (const id of ['sta-mac', 'ap-mac']) {
+        const f = $(id);
+        f.disabled = !canConfigure;
+        f.title = canConfigure
+            ? 'Пусто — заводской MAC. Другой адрес включится после перезагрузки.'
+            : 'Недоступно: менять настройки можно только с точки доступа при ровно одном клиенте';
+    }
+    for (const id of ['sta-mac-factory', 'ap-mac-factory']) $(id).disabled = !canConfigure;
+    let text;
+    if (canConfigure) {
+        text = `Настройка разрешена: вы подключены к точке доступа ${apSsid}, клиентов — 1.`;
+    } else if (!fromAp) {
+        text = 'Вы подключены через сеть, а не через точку доступа. Чтобы менять Wi-Fi, '
+             + `подключитесь к точке доступа ${apSsid} и откройте `
+             + (apIp ? `http://${apIp}/config` : 'её адрес (см. «Точка доступа» → «Адрес»)');
+    } else {
+        text = `К точке доступа подключено клиентов: ${apClients}. `
+             + 'Смена настроек разрешена только при ровно одном.';
+    }
+    setIcon('access-icon', '🔧', canConfigure ? 'ok' : 'dim', text);
+}
+
+$('ap-save').onclick = () => {
+    const ssid = $('ap-ssid').value.trim();
+    const pass = $('ap-pass').value;
+    if (!ssid) { msg('ap-msg', 'Укажите имя точки доступа', 'err'); return; }
+    if (pass.length && (pass.length < 8 || pass.length > 63)) {
+        msg('ap-msg', 'Пароль должен быть 8–63 символа или пустым (открытая сеть)', 'err');
+        return;
+    }
+    const ip = $('net-ap-ip').value.trim();
+    const mask = $('net-ap-mask').value.trim();
+    if (!ip || !mask) { msg('ap-msg', 'Укажите IP-адрес и маску', 'err'); return; }
+    msg('ap-msg', 'Сохраняем…', 'warn');
+    send(FID.AP, { SSID: ssid, PASS: pass }, (resp, sta) => {
+        if (sta !== 0) {
+            const n = (resp && typeof resp.CLIENTS === 'number') ? resp.CLIENTS : apClients;
+            msg('ap-msg', describe(resp, sta) + (n !== null ? ` (клиентов на AP: ${n})` : ''), 'err');
+            return;
+        }
+        send(FID.NET, { IF: 'AP', IP: ip, MASK: mask }, (resp2, sta2) => {
+            if (sta2 !== 0) { msg('ap-msg', describe(resp2, sta2), 'err'); return; }
+            saveMac('AP', (rmac, smac) => {
+                if (smac !== 0) {
+                    msg('ap-msg', describe(rmac, smac), 'err');
+                    send(FID.MAC);
+                    return;
+                }
+                msg('ap-msg', `Сохранено: точка доступа ${ssid}, адрес ${ip}.`
+                    + macSaved(rmac, 'AP') + ' Связь оборвётся — подключитесь заново.', 'ok');
+                send(FID.MAC);
+            });
+        });
+    });
+};
+
+$('ap-eye').onclick = () => togglePass('ap-pass', 'ap-eye');
+
+/* Глаз внутри поля пароля: перечёркнутый — пароль скрыт, обычный — показан. */
+function togglePass(inputId, btnId) {
+    const inp = $(inputId);
+    const on = inp.type === 'password';
+    inp.type = on ? 'text' : 'password';
+    const btn = $(btnId);
+    btn.classList.toggle('shown', on);
+    const hint = on ? 'Скрыть пароль' : 'Показать пароль';
+    btn.title = hint;
+    btn.setAttribute('aria-label', hint);
+}
+
+/* ── MAC интерфейсов (wifi.mac) ────────────────────────────────────────────── *
+ *
+ * Пустое поле — заводской адрес: состояние видно без слов, а в подсказке поля
+ * стоит сам заводской адрес. Новый адрес драйвер принимает только на
+ * ОСТАНОВЛЕННОМ радио, а гасить его на время правки нельзя — по нему идёт эта
+ * же страница, поэтому адрес применяется со следующей загрузки, и о переносе
+ * говорит приписка рядом с текущим адресом. */
+
+function normMac(s) {
+    return (s || '').replace(/[^0-9a-fA-F]/g, '').toLowerCase();
+}
+
+function renderMac(m) {
+    if (!m) return;
+    macFactory.STA = m.FACTORY_STA || '';
+    macFactory.AP  = m.FACTORY_AP  || '';
+    macWant.STA = m.CUSTOM_STA ? (m.WANT_STA || '') : '';
+    macWant.AP  = m.CUSTOM_AP  ? (m.WANT_AP  || '') : '';
+
+    for (const iface of ['STA', 'AP']) {
+        const low = iface.toLowerCase();
+        const inp = $(low + '-mac');
+        if (document.activeElement !== inp) inp.value = macWant[iface];
+        inp.placeholder = macFactory[iface] || 'заводской';
+
+        /* Действующий адрес: он же показывает, ждёт ли прибор перезагрузки —
+         * цветом и подсказкой, без лишней строки текста в карточке. */
+        const cur = $('i-mac-' + low);
+        const now = m['MAC_' + iface] || '';
+        const pending = !!m['PENDING_' + iface];
+        cur.textContent = now || '—';
+        cur.className = 'cur' + (pending ? ' warn' : '');
+        cur.title = !pending
+            ? `Действующий MAC ${iface === 'STA' ? 'станции' : 'точки доступа'}`
+              + (macWant[iface] ? ' (заменён на этот же адрес)' : ' (заводской)')
+            : (macWant[iface]
+                ? `Сейчас ${now}, после перезагрузки станет ${macWant[iface]}`
+                : `Сейчас ${now}, после перезагрузки вернётся заводской ${macFactory[iface]}`);
+        cur.setAttribute('aria-label', cur.title);
+    }
+    applyAccess();
+}
+
+/* Текст о смене адреса — по ответу устройства: в нём есть и новый (MAC), и
+ * действующий (CURRENT). Само устройство не перезагружается: адрес ждёт ручной
+ * перезагрузки, о ней и говорим пользователю. */
+function macSaved(resp, iface) {
+    const name = iface === 'STA' ? 'MAC станции' : 'MAC точки доступа';
+    if (!resp) return '';
+    if (!resp.RESTART) return ` ${name} не изменён.`;
+    const what = resp.FACTORY
+        ? `${name} вернётся к заводскому ${resp.MAC}`
+        : `новый ${name}: ${resp.MAC}`;
+    return ` ${what} (сейчас ${resp.CURRENT}). Перезагрузите устройство — адрес включится после загрузки.`;
+}
+
+/* Адрес уходит отдельным вызовом и только когда поле действительно изменили:
+ * пустая строка — «верни заводской». */
+function saveMac(iface, done) {
+    const value = $(iface.toLowerCase() + '-mac').value.trim();
+    if (normMac(value) === normMac(macWant[iface])) { done(null, 0); return; }
+    if (value && normMac(value).length !== 12) {
+        done({ ERR: 'MAC', MSG: 'MAC — двенадцать шестнадцатеричных цифр, например 94:51:dc:31:01:85' }, 1);
+        return;
+    }
+    msg(iface === 'STA' ? 'sta-msg' : 'ap-msg', 'Сохраняем MAC…', 'warn');
+    send(FID.MAC, { IF: iface, MAC: value }, (resp, sta) => done(resp, sta));
+}
+
+/* Кнопка в поле только очищает его: применение — общей кнопкой «Сохранить». */
+$('sta-mac-factory').onclick = () => { $('sta-mac').value = ''; };
+$('ap-mac-factory').onclick  = () => { $('ap-mac').value  = ''; };
+
+/* ── поиск сетей вокруг (wifi.scan) ────────────────────────────────────────── *
+ *
+ * Инструмент вспомогательный: скан ничего не меняет, поэтому доступен с любого
+ * интерфейса и не зависит от права настройки. Он лишь заполняет имя сети —
+ * пароль пользователь вводит сам. */
+
+const AUTH_TEXT = { open: 'открытая', wep: 'WEP', wpa: 'WPA', wpa2: 'WPA2',
+                    'wpa/wpa2': 'WPA/WPA2', 'wpa2-ent': 'WPA2-Enterprise',
+                    wpa3: 'WPA3', 'wpa2/wpa3': 'WPA2/WPA3', wapi: 'WAPI', '?': 'неизвестно' };
+
+function rssiBars(v) {
+    const n = (v >= -55) ? 4 : (v >= -67) ? 3 : (v >= -78) ? 2 : 1;
+    return '▮'.repeat(n) + '▯'.repeat(4 - n);
+}
+
+function renderScan(r) {
+    const nets = (r && Array.isArray(r.NETS)) ? r.NETS : [];
+    const head = $('scan-head');
+    const body = $('scan-body');
+    body.innerHTML = '';
+    if (!nets.length) { head.textContent = 'Сетей не найдено'; return; }
+
+    head.textContent = `Найдено сетей: ${r.COUNT}`
+        + (r.COUNT > nets.length ? `, показаны первые ${nets.length}` : '')
+        + ' — щёлкните строку, чтобы подставить имя';
+
+    for (const n of nets) {
+        const ssid = n.SSID || '(без имени)';
+        const tr = document.createElement('tr');
+        tr.title = `Подставить «${ssid}» в поле «Имя сети»` + (n.BSSID ? ` · ${n.BSSID}` : '');
+        tr.onclick = () => pickSsid(n);
+        const cells = [[ssid, ''], [`${rssiBars(n.RSSI)} ${n.RSSI} дБм`, 'num'],
+                       [String(n.CH), 'num'], [AUTH_TEXT[n.AUTH] || n.AUTH || '—', 'auth']];
+        for (const [text, cls] of cells) {
+            const td = document.createElement('td');
+            if (cls) td.className = cls;
+            td.textContent = text;
+            tr.appendChild(td);
+        }
+        body.appendChild(tr);
+    }
+}
+
+function pickSsid(n) {
+    const ssid = n.SSID || '';
+    if (!ssid) return;
+    if ($('sta-ssid').disabled) {
+        $('scan-head').textContent = 'Имя подставить нельзя: настройки меняются только '
+                                   + 'с точки доступа при ровно одном клиенте';
+        return;
+    }
+    $('sta-ssid').value = ssid;
+    /* Запоминаем не только имя, но и САМУ точку: у сетей с одинаковым именем
+     * выбор иначе был бы отдан драйверу. */
+    staPin = { ssid, bssid: n.BSSID || '', level: `${n.RSSI} дБм, канал ${n.CH}` };
+    staPinDirty = true;
+    showPin();
+    $('scan-box').hidden = true;
+    msg('sta-msg', `Выбрана точка ${n.BSSID} (${n.RSSI} дБм, канал ${n.CH}). `
+        + 'Осталось ввести пароль и сохранить.', 'ok');
+}
+
+/* Крестик в подписи: отказаться от привязки — подключаться к любой точке с этим
+ * именем (устройство возьмёт сильнейшую). */
+$('sta-pin-clear').onclick = () => {
+    staPin = null;
+    staPinDirty = true;
+    showPin();
+    msg('sta-msg', 'Точка не выбрана: шлюз подключится к любой с этим именем, выбрав сильнейшую. '
+        + 'Сохраните настройки.', 'warn');
+};
+
+$('sta-scan').onclick = async () => {
+    if (scanBusy) return;
+    scanBusy = true;
+    const btn = $('sta-scan');
+    btn.disabled = true;
+    btn.classList.add('busy');
+    $('scan-box').hidden = false;
+    $('scan-head').textContent = 'Ищем сети… это занимает несколько секунд';
+    $('scan-body').innerHTML = '';
+
+    /* Свой предел ожидания: скан по 13 каналам занимает до нескольких секунд,
+     * а общий предел запроса — 15 с. */
+    const { resp, sta } = await request(FID.SCAN, {}, 20000);
+
+    scanBusy = false;
+    btn.disabled = false;
+    btn.classList.remove('busy');
+    if (sta !== 0) { $('scan-head').textContent = describe(resp, sta); return; }
+    renderScan(resp);
+};
+
+$('scan-close').onclick = () => { $('scan-box').hidden = true; };
+
+/* ── модальное окно страницы (вместо prompt и confirm) ──────────────────── */
+
+let modalState = null;
+
+/* askModal({title, text, input, value, placeholder, ok, danger, check}) →
+ * обещание: строка (режим поля ввода), true (подтверждение) или null (отмена).
+ * Enter подтверждает, Esc отменяет, check() проверяет имя до закрытия окна. */
+function askModal(opts) {
+    return new Promise(resolve => {
+        modalState = { input: !!opts.input, check: opts.check || null, resolve };
+        $('modal-title').textContent = opts.title || '';
+        const text = $('modal-text');
+        text.textContent = opts.text || '';
+        text.hidden = !opts.text;
+        $('modal-field').hidden = !opts.input;
+        const inp = $('modal-input');
+        inp.value = opts.value || '';
+        inp.placeholder = opts.placeholder || '';
+        const okBtn = $('modal-ok');
+        okBtn.textContent = opts.ok || 'OK';
+        okBtn.className = opts.danger ? 'primary danger' : 'primary';
+        msg('modal-msg', '');
+        $('modal').hidden = false;
+        /* Фокус ставим следующим кадром: иначе браузер ещё не показал окно и
+         * фокус остаётся на кнопке панели, а Enter уходит не туда. */
+        setTimeout(() => {
+            if (opts.input) { inp.focus(); inp.select(); } else { okBtn.focus(); }
+        }, 0);
+    });
+}
+
+function closeModal(value) {
+    const state = modalState;
+    modalState = null;
+    $('modal').hidden = true;
+    if (state) state.resolve(value);
+}
+
+$('modal-ok').onclick = () => {
+    if (!modalState) return;
+    if (!modalState.input) { closeModal(true); return; }
+    const value = $('modal-input').value.trim();
+    const problem = modalState.check ? modalState.check(value) : '';
+    if (problem) { msg('modal-msg', problem, 'err'); return; }
+    closeModal(value);
+};
+
+$('modal-cancel').onclick = () => closeModal(null);
+$('modal').onclick = e => { if (e.target === $('modal')) closeModal(null); };
+document.addEventListener('keydown', e => {
+    if (!modalState) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeModal(null); }
+    else if (e.key === 'Enter') { e.preventDefault(); $('modal-ok').click(); }
+});
+
+/* Имя внутри одного каталога: «/» и «\» его разрывают, «.» и «..» — служебные
+ * имена, а начинающиеся с точки файлы листинг не показывает вовсе (в них же
+ * устройство держит недописанные порции загрузки). */
+function nameProblem(name) {
+    if (!name) return 'Имя не может быть пустым';
+    if (/[\/\\]/.test(name)) return 'Имя не должно содержать «/» и «\\»';
+    if (name === '.' || name === '..') return 'Такое имя недопустимо';
+    if (name[0] === '.') return 'Имя не должно начинаться с точки: такие файлы в списке не видны';
+    if (name.length > MAX_NAME) return `Имя длиннее ${MAX_NAME} символов — файловая система столько не примет`;
+    return '';
+}
+
+/* Устройство отдаёт файлы по HTTP GET, разбирая путь как есть (get_path_from_uri
+ * в web_file_server.c не декодирует %XX). Имя загружаемого файла берём с
+ * компьютера как есть, но о такой особенности честно предупреждаем. */
+function httpNameWarning(name) {
+    return (encodeURIComponent(name) === name) ? ''
+        : ' Внимание: в имени есть символ, который браузер кодирует (пробел, «%», «#», «?», '
+        + 'не-латиница) — ссылка на файл из списка, скорее всего, не откроется.';
+}
+
+/* ── reboot ─────────────────────────────────────────────────────────────── */
+
+$('reboot').onclick = async () => {
+    const ok = await askModal({
+        title: 'Перезагрузить устройство?',
+        text: 'Текущие соединения оборвутся, устройство вернётся примерно через 10 секунд.',
+        ok: 'Перезагрузить', danger: true,
+    });
+    if (!ok) return;
+    msg('reboot-msg', 'Перезагрузка…', 'warn');
+    rebootPending = true;
+    send(FID.REBOOT, {}, () => {});
+    setTimeout(() => {
+        rebootPending = false;
+        msg('reboot-msg', 'Устройство перезагрузилось, восстанавливаем связь…', 'ok');
+        connect();
+    }, 8000);
+};
+
+/* ── interface addresses (STA: DHCP or static, AP: static) ─────────────── */
+
+function staMode() {
+    return $('sta-mode-static').checked ? 'static' : 'dhcp';
+}
+
+function setStaMode(mode) {
+    $('sta-mode-static').checked = (mode === 'static');
+    $('sta-mode-dhcp').checked = (mode !== 'static');
+    $('sta-static-fields').classList.toggle('disabled', mode !== 'static');
+}
+
+$('sta-mode-dhcp').onchange = $('sta-mode-static').onchange = () => setStaMode(staMode());
+
+function fillIf(id, value) {
+    const el = $(id);
+    if (document.activeElement !== el) el.value = value || '';
+}
+
+function renderNet(n) {
+    if (!n) return;
+    const sta = n.STA_CFG || {};
+    const ap = n.AP_CFG || {};
+    setStaMode(sta.MODE === 'static' ? 'static' : 'dhcp');
+    fillIf('net-sta-ip', sta.IP);
+    fillIf('net-sta-mask', sta.MASK);
+    fillIf('net-sta-gw', sta.GW);
+    fillIf('net-sta-dns1', sta.DNS1);
+    fillIf('net-sta-dns2', sta.DNS2);
+    fillIf('net-ap-ip', ap.IP);
+    fillIf('net-ap-mask', ap.MASK);
+    $('net-sta-addr').textContent = n.STA_ADDR || 'не получен';
+    $('net-ap-addr').textContent = n.AP_ADDR || '—';
+    applyAccess();
+}
+
+/* ── firmware update ───────────────────────────────────────────────────── */
+
+/* Прошивка идёт службой sys.fw.* (apih_fw.c) по WebSocket — так же, как файловый
+ * менеджер: begin называет размер образа, write приносит порции по 8 КБ (base64),
+ * end проверяет образ и перезагружает прибор в него. Кнопка открывает выбор
+ * файла; пока идёт передача, она же становится «Отменой» и просит службу забыть
+ * заливку (sys.fw.abort) — тогда OTA-раздел освобождается сразу, а не по сроку
+ * на приборе. */
+const FW_CHUNK = 8 * 1024;   /* срез файла на порцию: 8 КБ — это ~11 КБ base64 */
+let fwBusy = false;          /* идёт передача: кнопка прошивки — «Отмена» */
+let fwCancel = false;        /* пользователь нажал «Отмену» */
+
+const FW_BUTTON_TEXT = 'Обновить прошивку';
+const FW_BUTTON_HINT = 'Обновить прошивку: выбрать файл .bin и сразу залить. Прошивка '
+    + 'пишется во второй раздел и включается перезагрузкой; при ошибке проверки '
+    + 'образа остаётся рабочей прежняя.';
+
+function setFwBusy(on) {
+    fwBusy = on;
+    const btn = $('fw-upload');
+    btn.textContent = on ? 'Отмена' : FW_BUTTON_TEXT;
+    btn.title = on
+        ? 'Прервать передачу прошивки: прибор забудет принятые порции, прежняя прошивка останется рабочей'
+        : FW_BUTTON_HINT;
+    btn.setAttribute('aria-label', btn.title);
+}
+
+$('fw-upload').onclick = () => {
+    if (!fwBusy) { $('fw-file').click(); return; }
+    fwCancel = true;
+    send(FID.FW_ABORT, {}, () => {});
+    msg('fw-msg', 'Передача отменена…', 'warn');
+};
+
+$('fw-file').onchange = async () => {
+    const file = $('fw-file').files[0];
+    if (!file) return;
+    const ok = await askModal({
+        title: 'Прошить устройство?',
+        text: `Файл: ${file.name} (${fmtBytes(file.size)}). Устройство запишет образ во второй `
+            + 'раздел и перезагрузится в него.',
+        ok: 'Прошить', danger: true,
+    });
+    if (!ok) { $('fw-file').value = ''; return; }
+    await uploadFirmware(file);
+};
+
+/* Порция за порцией: следующую можно слать только после ответа на предыдущую —
+ * прибор сверяет SEQ и без этого записал бы образ со сдвигом. Прогресс считается
+ * по WRITTEN из ответа прибора, а не по тому, что страница отправила. */
+async function uploadFirmware(file) {
+    const bar = $('fw-progress');
+    bar.style.display = 'block';
+    bar.value = 0;
+    fwCancel = false;
+    msg('fw-msg', `Передаём ${file.name} (${fmtBytes(file.size)})…`, 'warn');
+    /* Пока идёт передача, страница не переподключается: обрыв WebSocket здесь —
+     * ошибка передачи, а не перезагрузка прибора. */
+    rebootPending = true;
+
+    const fail = text => {
+        msg('fw-msg', text, 'err');
+        bar.style.display = 'none';
+        rebootPending = false;
+        setFwBusy(false);
+        $('fw-file').value = '';
+    };
+
+    const begin = await request(FID.FW_BEGIN, { SIZE: file.size }, 20000);
+    if (begin.sta !== 0) {
+        fail(`Прошивка не принята: ${describe(begin.resp, begin.sta)}. Прежняя прошивка не тронута.`);
+        return;
+    }
+    setFwBusy(true);
+
+    let seq = 1;         /* первая порция — номер 1, дальше строго по порядку */
+    let written = 0;
+    try {
+        while (written < file.size) {
+            if (fwCancel) {
+                fail('Передача отменена — прежняя прошивка не тронута.');
+                return;
+            }
+            const end = Math.min(written + FW_CHUNK, file.size);
+            const chunk = await readSlice(file, written, end);
+            const { resp, sta } = await request(FID.FW_WRITE,
+                { SEQ: seq, DATA: toBase64(chunk) }, 20000);
+            if (sta !== 0) {
+                send(FID.FW_ABORT, {}, () => {});
+                if (fwCancel) {
+                    fail('Передача отменена — прежняя прошивка не тронута.');
+                    return;
+                }
+                fail(`Передача прервана: ${describe(resp, sta)}. Прежняя прошивка не тронута.`);
+                return;
+            }
+            const accepted = (resp && typeof resp.WRITTEN === 'number') ? resp.WRITTEN : end;
+            written = (accepted > end) ? end : accepted;
+            seq++;
+            bar.value = file.size ? Math.min(100, written / file.size * 100) : 100;
+        }
+    } catch (e) {
+        send(FID.FW_ABORT, {}, () => {});
+        fail(`Передача прервана: ${e}. Прежняя прошивка не тронута.`);
+        return;
+    }
+
+    msg('fw-msg', 'Образ передан, устройство проверяет его и перезагружается…', 'warn');
+    const done = await request(FID.FW_END, {}, 30000);
+    if (done.sta !== 0 || !(done.resp && done.resp.REBOOT)) {
+        send(FID.FW_ABORT, {}, () => {});
+        fail(`Прошивка не принята: ${describe(done.resp, done.sta)}. Прежняя прошивка не тронута.`);
+        return;
+    }
+    bar.style.display = 'none';
+    fwCancel = false;
+    setFwBusy(false);
+    $('fw-file').value = '';
+    msg('fw-msg', 'Прошивка принята, устройство перезагружается в неё. '
+        + 'Связь восстановится через ~15 секунд.', 'ok');
+    /* Переподключение — только после перезагрузки: раньше прибор ещё не поднялся. */
+    setTimeout(() => {
+        rebootPending = false;
+        connect();
+        setTimeout(refreshAll, 3000);
+    }, 15000);
+}
+
+/* ── files ──────────────────────────────────────────────────────────────── */
+
+let curPath = '/';                       // текущий каталог в файловом менеджере
+let currentRows = [];                    // строки списка: {full, name, dir, tr, cb}
+const selected = new Map();              // полный путь -> {NAME, DIR}
+
+function fsJoin(dir, name) {
+    return (dir === '/' ? '' : dir) + '/' + name;
+}
+
+/* Ссылка на файл для HTTP GET: путь кодируется по сегментам, как и раньше. */
+function fileUrl(full) {
+    return full.split('/').map(encodeURIComponent).join('/');
+}
+
+function refreshFiles() {
+    send(FID.FILES, { PATH: curPath });
+}
+
+function openDir(path) {
+    curPath = path || '/';
+    refreshFiles();
+}
+
+function renderCrumb(f) {
+    const crumb = $('files-path');
+    crumb.innerHTML = '';
+    const root = document.createElement('a');
+    root.href = '#';
+    root.textContent = '/';
+    root.onclick = e => { e.preventDefault(); openDir('/'); };
+    crumb.appendChild(root);
+
+    let acc = '';
+    for (const part of (f.PATH || '/').split('/').filter(Boolean)) {
+        acc += '/' + part;
+        /* Разделитель — только между сегментами: корень уже показан слешем,
+         * иначе получалось «/ / maps». */
+        if (crumb.childNodes.length > 1) crumb.appendChild(document.createTextNode('/'));
+        const link = document.createElement('a');
+        link.href = '#';
+        link.textContent = part;
+        const target = acc;
+        link.onclick = e => { e.preventDefault(); openDir(target); };
+        crumb.appendChild(link);
+    }
+}
+
+/* ── отметки в списке и панель инструментов ─────────────────────────────── */
+
+function setTitle(id, text) {
+    const el = $(id);
+    el.title = text;
+    el.setAttribute('aria-label', text);
+}
+
+function updateToolbar() {
+    const items = [...selected.values()];
+    const files = items.filter(it => !it.DIR).length;
+    $('dl-btn').disabled = files === 0;
+    $('ren-btn').disabled = items.length !== 1;
+    $('del-btn').disabled = items.length === 0;
+    setTitle('dl-btn', files
+        ? `Скачать отмеченные файлы (${files}): файлы сохраняются на компьютер`
+        : 'Скачать отмеченные файлы: отметьте хотя бы один файл (каталоги не скачиваются)');
+    setTitle('ren-btn', items.length === 1
+        ? `Переименовать «${items[0].NAME}»`
+        : 'Переименовать: отметьте ровно один файл или каталог');
+    setTitle('del-btn', items.length
+        ? `Удалить отмеченное (${items.length}); каталоги удаляются рекурсивно вместе с содержимым`
+        : 'Удалить отмеченное: сначала отметьте файлы или каталоги');
+}
+
+function syncSelectAll() {
+    const all = $('files-all');
+    const total = currentRows.length;
+    all.checked = total > 0 && selected.size === total;
+    all.indeterminate = selected.size > 0 && selected.size < total;
+}
+
+function setRowSelected(row, on) {
+    row.cb.checked = on;
+    row.tr.classList.toggle('selected', on);
+    if (on) selected.set(row.full, { NAME: row.name, DIR: row.dir });
+    else selected.delete(row.full);
+}
+
+/* Отметки живут до следующего обновления списка: после удаления и переименования
+ * строки уже другие, и отметка на исчезнувшем пути — это готовый отказ от
+ * устройства. Чистим сразу, не дожидаясь нового листинга. */
+function clearSelection() {
+    selected.clear();
+    for (const row of currentRows) setRowSelected(row, false);
+    $('files-all').checked = false;
+    $('files-all').indeterminate = false;
+    updateToolbar();
+}
+
+function renderFiles(f) {
+    if (!f) return;
+    if (typeof f.TOTAL === 'number') updateFsBar(f.USED, f.TOTAL);
+    if (f.ERR === 'PATH' || f.ERR === 'FS') {
+        msg('files-msg', 'Каталог недоступен', 'err');
+        openDir('/');
+        return;
+    }
+    curPath = f.PATH || '/';
+    renderCrumb(f);
+    clearSelection();
+    currentRows = [];
+
+    const body = $('files-body');
+    const items = f.FILES || [];
+    if (!items.length) {
+        body.innerHTML = '<tr><td colspan="3" class="empty">пусто</td></tr>';
+        $('files-all').disabled = true;
+        updateToolbar();
+        return;
+    }
+    $('files-all').disabled = false;
+    /* Сначала каталоги, затем файлы — как в обычном файловом менеджере */
+    items.sort((a, b) => (b.DIR - a.DIR) || a.NAME.localeCompare(b.NAME));
+    body.innerHTML = '';
+
+    if (f.PARENT !== undefined) {
+        const tr = document.createElement('tr');
+        tr.insertCell().className = 'cb';         // у «наверх» отметки нет
+        tr.insertCell().appendChild(upLink(f.PARENT));
+        tr.insertCell();
+        body.appendChild(tr);
+    }
+
+    for (const item of items) {
+        const full = fsJoin(curPath, item.NAME);
+        const tr = document.createElement('tr');
+
+        const cbCell = tr.insertCell();
+        cbCell.className = 'cb';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.title = (item.DIR ? 'Отметить каталог ' : 'Отметить файл ') + item.NAME;
+        cb.setAttribute('aria-label', cb.title);
+        cbCell.appendChild(cb);
+
+        const nameCell = tr.insertCell();
+        if (item.DIR) {
+            const link = document.createElement('a');
+            link.href = '#';
+            link.textContent = '📁 ' + item.NAME;
+            link.onclick = e => { e.preventDefault(); openDir(full); };
+            nameCell.appendChild(link);
+        } else {
+            const link = document.createElement('a');
+            link.href = fileUrl(full);
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = item.NAME;
+            nameCell.appendChild(link);
+        }
+
+        const sizeCell = tr.insertCell();
+        sizeCell.className = 'size';
+        sizeCell.textContent = item.DIR ? 'каталог' : fmtBytes(item.SIZE);
+
+        const row = { full, name: item.NAME, dir: !!item.DIR, tr, cb };
+        cb.onchange = () => {
+            setRowSelected(row, cb.checked);
+            syncSelectAll();
+            updateToolbar();
+        };
+        currentRows.push(row);
+        body.appendChild(tr);
+    }
+    updateToolbar();
+}
+
+function upLink(parent) {
+    const link = document.createElement('a');
+    link.href = '#';
+    link.textContent = '⬆ наверх';
+    link.onclick = e => { e.preventDefault(); openDir(parent); };
+    return link;
+}
+
+$('files-all').onchange = () => {
+    const on = $('files-all').checked;
+    for (const row of currentRows) setRowSelected(row, on);
+    syncSelectAll();
+    updateToolbar();
+};
+
+/* ── скачивание отмеченных файлов ───────────────────────────────────────── */
+
+/* Файл берём по HTTP GET и отдаём браузеру готовым объектом: так видно и отказ
+ * устройства (404 и прочее), чего не покажет обычная ссылка с download. */
+async function downloadOne(full, name) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    try {
+        const resp = await fetch(fileUrl(full), { signal: ctl.signal, cache: 'no-store' });
+        if (!resp.ok) throw new Error('устройство ответило «' + resp.status + '»');
+        const blob = await resp.blob();
+        const obj = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = obj;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(obj), 15000);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+$('dl-btn').onclick = async () => {
+    const files = [...selected.entries()].filter(([, it]) => !it.DIR);
+    if (!files.length) {
+        msg('files-msg', 'Отметьте хотя бы один файл: каталоги не скачиваются', 'err');
+        return;
+    }
+    const btn = $('dl-btn');
+    btn.disabled = true;
+    const failed = [];
+    for (let k = 0; k < files.length; k++) {
+        const [full, it] = files[k];
+        msg('files-msg', `Скачиваем ${k + 1} из ${files.length}: ${it.NAME}…`, 'warn');
+        try {
+            await downloadOne(full, it.NAME);
+        } catch (e) {
+            failed.push(`${it.NAME} — ${e.message || e}`);
+        }
+        /* По очереди: устройство отдаёт файлы одной задачей, а браузер иначе
+         * теряет часть одновременных загрузок. */
+        if (k + 1 < files.length) await sleep(400);
+    }
+    btn.disabled = false;
+    updateToolbar();
+    const done = files.length - failed.length;
+    if (failed.length) {
+        msg('files-msg', `Скачано ${done} из ${files.length}. Не получилось: ${failed.join('; ')}`, 'err');
+    } else {
+        msg('files-msg', `Скачано файлов: ${done}`, 'ok');
+    }
+};
+
+/* ── передача файла порциями ────────────────────────────────────────────── */
+
+function readSlice(file, start, end) {
+    return file.slice(start, end).arrayBuffer();
+}
+
+/* Двоичные данные → base64: btoa принимает «строку байт», поэтому переводим
+ * кусками (у String.fromCharCode ограничение на число аргументов). */
+function toBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000)
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+}
+
+/* Одна кнопка «Загрузить»: она же открывает выбор файла на компьютере, и как
+ * только файл выбран — передача начинается сама. Имя для устройства — это имя
+ * выбранного файла как есть; поля «имя в устройстве» нет. */
+$('up-btn').onclick = () => $('up-file').click();
+$('up-file').onchange = async () => {
+    const f = $('up-file').files[0];
+    if (f) await uploadSelected();
+};
+
+/* Занято ли имя в каталоге. Список спрашиваем у устройства заново: тот, что на
+ * экране, мог устареть, а список — единственное, по чему страница может узнать о
+ * существующем файле (сам sys.file.write цель не проверяет). */
+async function nameTaken(dir, name) {
+    const { resp, sta } = await request(FID.FILES, { PATH: dir });
+    if (sta === 0 && resp && !resp.ERR)
+        return (resp.FILES || []).some(it => it.NAME === name);
+    return currentRows.some(row => row.name === name);
+}
+
+async function uploadSelected() {
+    const file = $('up-file').files[0];
+    if (!file) { msg('files-msg', 'Файл не выбран', 'err'); return; }
+    const name = file.name;
+    const bad = nameProblem(name);
+    if (bad) { msg('files-msg', bad, 'err'); return; }
+    if (file.size > MAX_UPLOAD) { msg('files-msg', 'Файл больше 500 КБ', 'err'); return; }
+
+    msg('files-msg', 'Проверяем каталог…', 'warn');
+    /* Прежний POST /upload/… отвечал на занятое имя отказом (409 «File already
+     * exists: delete or rename it first»), а sys.file.write перезаписывает цель
+     * молча. Поэтому спрашиваем подтверждение: устройство пишет порции во
+     * временный файл, поэтому до последней порции старый файл цел, а после неё он
+     * заменяется целиком. */
+    const replacing = await nameTaken(curPath, name);
+    if (replacing) {
+        const where = (curPath === '/' ? 'в корне файловой системы' : `в каталоге ${curPath}`);
+        const ok = await askModal({
+            title: `Файл «${name}» уже есть`,
+            text: `Файл ${name} ${where} уже есть — он будет заменён выбранным `
+                + `(${fmtBytes(file.size)}). Если передача оборвётся, прежний файл останется на месте.`,
+            ok: 'Заменить', danger: true,
+        });
+        if (!ok) {
+            msg('files-msg', 'Замена отменена — файл на устройстве не тронут', '');
+            return;
+        }
+    }
+
+    const target = fsJoin(curPath, name);
+    const bar = $('up-progress');
+    const btn = $('up-btn');
+    bar.style.display = 'block';
+    bar.value = 0;
+    btn.disabled = true;
+    msg('files-msg', `Передаём ${name} порциями по ${fmtBytes(FILE_CHUNK)}…`, 'warn');
+
+    /* Файл идёт порциями: 0 — начало (устройство пишет заново), LAST — конец.
+     * Устройство складывает порции во временный файл и заменяет им цель только
+     * на последней, поэтому оборванная передача рабочий файл не портит. */
+    let offset = 0;
+    try {
+        do {
+            const end = Math.min(offset + FILE_CHUNK, file.size);
+            const chunk = await readSlice(file, offset, end);
+            const { resp, sta } = await request(FID.FILE_WRITE, {
+                PATH: target, OFFSET: offset, DATA: toBase64(chunk),
+                LAST: (end >= file.size) ? 1 : 0,
+            });
+            if (sta !== 0) {
+                msg('files-msg', `Загрузка прервана: ${describe(resp, sta)}. `
+                    + `Файл на устройстве не изменён.`, 'err');
+                return;
+            }
+            offset = end;
+            bar.value = file.size ? offset / file.size * 100 : 100;
+        } while (offset < file.size);
+    } catch (e) {
+        msg('files-msg', `Загрузка прервана: ${e}. Файл на устройстве не изменён.`, 'err');
+        return;
+    } finally {
+        bar.style.display = 'none';
+        btn.disabled = false;
+    }
+
+    msg('files-msg', `Файл ${target} ${replacing ? 'заменён' : 'загружен'} `
+        + `(${fmtBytes(file.size)})` + httpNameWarning(name), 'ok');
+    $('up-file').value = '';
+    refreshFiles();
+}
+
+/* ── создание каталога, переименование и удаление ───────────────────────── */
+
+/* Создание каталога в текущем каталоге (сервис sys.file.mkdir); имя — из
+ * модального окна страницы. */
+$('mkdir-btn').onclick = async () => {
+    const name = await askModal({
+        title: 'Создать каталог',
+        text: `Каталог появится в ${curPath === '/' ? 'корне файловой системы' : curPath}`,
+        input: true, placeholder: 'maps', ok: 'Создать', check: nameProblem,
+    });
+    if (name === null) return;
+    if (currentRows.some(r => r.name === name)) {
+        msg('files-msg', `«${name}» в этом каталоге уже есть`, 'err');
+        return;
+    }
+    const target = fsJoin(curPath, name);
+    msg('files-msg', `Создаём каталог ${target}…`, 'warn');
+    const { resp, sta } = await request(FID.FILE_MKDIR, { PATH: target });
+    if (sta === 0) {
+        msg('files-msg', `Каталог ${target} создан`, 'ok');
+        refreshFiles();
+    } else {
+        msg('files-msg', `Каталог не создан: ${describe(resp, sta)}`, 'err');
+    }
+};
+
+/* Переименование — ровно для одного отмеченного элемента (файла или каталога). */
+$('ren-btn').onclick = async () => {
+    const items = [...selected.entries()];
+    if (items.length !== 1) { msg('files-msg', 'Отметьте ровно один файл или каталог', 'err'); return; }
+    const [full, it] = items[0];
+    const name = await askModal({
+        title: it.DIR ? 'Новое имя каталога' : 'Новое имя файла',
+        text: `Сейчас: ${it.NAME}`,
+        input: true, value: it.NAME, placeholder: it.NAME, ok: 'Переименовать', check: nameProblem,
+    });
+    if (name === null || name === it.NAME) return;
+    if (currentRows.some(r => r.name === name)) {
+        msg('files-msg', `«${name}» в этом каталоге уже есть`, 'err');
+        return;
+    }
+    /* Новое имя остаётся в том же каталоге, что и элемент: путь собирает страница,
+     * устройство принимает полный путь. */
+    const to = fsJoin(curPath, name);
+    msg('files-msg', `Переименовываем ${it.NAME}…`, 'warn');
+    const { resp, sta } = await request(FID.FILE_RENAME, { FROM: full, TO: to });
+    if (sta === 0) {
+        msg('files-msg', `${it.NAME} → ${name}`, 'ok');
+        clearSelection();      // отмеченного пути больше нет
+        refreshFiles();
+    } else {
+        msg('files-msg', `Не переименовано: ${describe(resp, sta)}`, 'err');
+    }
+};
+
+/* Обход дерева перед удалением: сначала перечисляем, потом удаляем. Так предел
+ * числа записей и глубины останавливает случайный клик до того, как что-то
+ * удалено. Файлы собираются отдельно от каталогов, каталоги — в порядке
+ * «сверху вниз», чтобы удалять их в обратном порядке (сначала вложенные). */
+async function planDeletion(path, depth, plan) {
+    if (depth > DEL_MAX_DEPTH) return 'DEPTH';
+    const { resp, sta } = await request(FID.FILES, { PATH: path });
+    if (sta !== 0 || !resp || resp.ERR) return 'LIST';
+    for (const it of (resp.FILES || [])) {
+        const full = fsJoin(path, it.NAME);
+        if (++plan.count > DEL_MAX_ENTRIES) return 'MANY';
+        if (it.DIR) {
+            plan.dirs.push(full);
+            const err = await planDeletion(full, depth + 1, plan);
+            if (err) return err;
+        } else {
+            plan.files.push(full);
+        }
+    }
+    return '';
+}
+
+$('del-btn').onclick = async () => {
+    const items = [...selected.entries()];
+    if (!items.length) return;
+    const files = items.filter(([, it]) => !it.DIR);
+    const dirs = items.filter(([, it]) => it.DIR);
+    const btn = $('del-btn');
+    btn.disabled = true;
+
+    /* Первая фаза: обход отмеченных каталогов — без единого удаления. */
+    const plan = { files: [], dirs: [], count: 0 };
+    if (dirs.length) {
+        msg('files-msg', 'Считаем содержимое отмеченных каталогов…', 'warn');
+        let problem = '';
+        for (const [full] of dirs) {
+            if (++plan.count > DEL_MAX_ENTRIES) { problem = 'MANY'; break; }
+            plan.dirs.push(full);
+            problem = await planDeletion(full, 1, plan);
+            if (problem) break;
+        }
+        if (problem) {
+            btn.disabled = false;
+            updateToolbar();
+            const reasons = {
+                MANY: `В отмеченных каталогах больше ${DEL_MAX_ENTRIES} записей — такие удаляем `
+                    + 'по частям: зайдите внутрь и удалите вложенные каталоги отдельно.',
+                DEPTH: `Вложенность глубже ${DEL_MAX_DEPTH} уровней — удалите каталог ниже по дереву `
+                    + 'отдельно.',
+                LIST: 'Не удалось прочитать содержимое каталога — ничего не удалено.',
+            };
+            msg('files-msg', reasons[problem], 'err');
+            return;
+        }
+    }
+
+    const totalFiles = files.length + plan.files.length;
+    const totalDirs = plan.dirs.length;
+    const ok = await askModal({
+        title: 'Удалить отмеченное?',
+        text: `Файлов: ${totalFiles}, каталогов: ${totalDirs} (вложенные удаляются целиком вместе `
+            + 'с содержимым). Отменить это действие нельзя.',
+        ok: 'Удалить', danger: true,
+    });
+    if (!ok) {
+        btn.disabled = false;
+        updateToolbar();
+        msg('files-msg', 'Удаление отменено — ничего не тронуто', '');
+        return;
+    }
+
+    /* Вторая фаза: сначала все файлы, затем пустые каталоги (вложенные раньше
+     * родительских), потому что sys.file.rmdir удаляет только пустой каталог. */
+    let doneFiles = 0, doneDirs = 0, failure = '';
+    const allFiles = [...files.map(([full]) => full), ...plan.files];
+    for (const path of allFiles) {
+        msg('files-msg', `Удаляем файлы: ${doneFiles + 1} из ${allFiles.length} (${path})…`, 'warn');
+        const { resp, sta } = await request(FID.FILE_DELETE, { PATH: path });
+        if (sta !== 0) { failure = `${path} — ${describe(resp, sta)}`; break; }
+        doneFiles++;
+    }
+    if (!failure) {
+        const allDirs = [...plan.dirs].reverse();
+        for (const path of allDirs) {
+            msg('files-msg', `Удаляем каталоги: ${doneDirs + 1} из ${allDirs.length} (${path})…`, 'warn');
+            const { resp, sta } = await request(FID.FILE_RMDIR, { PATH: path });
+            if (sta !== 0) { failure = `${path} — ${describe(resp, sta)}`; break; }
+            doneDirs++;
+        }
+    }
+
+    btn.disabled = false;
+    clearSelection();          // пути отмеченных записей уже не существуют
+    refreshFiles();
+    if (failure) {
+        msg('files-msg', `Удалено файлов: ${doneFiles}, каталогов: ${doneDirs}. `
+            + `Остановились на «${failure}». Остальное не тронуто.`, 'err');
+    } else {
+        msg('files-msg', `Удалено файлов: ${doneFiles}, каталогов: ${doneDirs}`, 'ok');
+    }
+};
+
+$('files-refresh').onclick = refreshFiles;
+
+/* ── misc ───────────────────────────────────────────────────────────────── */
+
+function msg(id, text, cls) {
+    const el = $(id);
+    el.textContent = text;
+    el.className = 'msg ' + (cls || '');
+}
+
+function describe(resp, sta) {
+    if (resp && resp.ERR) return ERROR_TEXT[resp.ERR] || resp.MSG || resp.ERR;
+    if (resp && resp.MSG) return resp.MSG;
+    if (sta === null || sta === undefined) return 'Нет ответа от устройства';
+    return STATUS_TEXT[sta] || ('Код статуса 0x' + (sta >>> 0).toString(16));
+}
+
+updateToolbar();
+connect();
+setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN && !rebootPending) send(FID.INFO); }, 2000);
+</script>
+</body>
+</html>

@@ -1,61 +1,54 @@
 /*
- * libFuzzer harness: ws_server driven by a *sequence* of events.
+ * libFuzzer harness: ядро API под потоком событий, а не под одним кадром.
  *
- * ws_server_fuzz.c feeds one text frame per input, which can't reach state
- * that needs several events in a row (a TO_DELETE for a call that is still
- * pending, a response arriving after the client went away, a send failure
- * on the DELIVERED status, ...). Here the input is a little bytecode
- * program; each op is one event the real system can produce:
+ * ws_server_fuzz.c подаёт один текстовый кадр за вход, поэтому до состояния,
+ * которое требует нескольких событий подряд, ему не добраться: снятие вызова,
+ * ответ устройства уже ушедшему клиенту, отказ отправки на подтверждении и так
+ * далее. Здесь вход — маленькая байт-код программа, каждая операция это одно
+ * событие, которое реальная система может выдать:
  *
- *   op % OP_COUNT   args                     event
- *   ------------    ----------------------   -----------------------------------
- *   OP_TEXT         conn, len, len bytes     client sends a text frame
- *   OP_STEP         -                        one worker iteration
- *   OP_PERIPH       mode                     peripheral answers one request
- *   OP_TICK         n                        time passes (n * 16 ticks)
- *   OP_SEND_RESULT  conn, err                next sends on conn fail / succeed
- *   OP_CONNECT      conn                     toggle connect / disconnect
- *   OP_FRAME        conn, type, len, bytes   non-text frame (ping/pong/close/..)
- *   OP_COMPLETE     conn, err                httpd finishes queued sends on conn
+ *   op              аргументы                событие
+ *   --------------  -----------------------  ---------------------------------
+ *   OP_TEXT         conn, len, len байт      клиент прислал текстовый кадр
+ *   OP_STEP         -                        один такт ядра (api_worker)
+ *   OP_PERIPH       mode                     устройство отвечает на забранный
+ *                                            вызов (api_call_send_arg), отказывает
+ *                                            без вызова или рассылает кадр по FID
+ *                                            (api_call_group_fid_data)
+ *   OP_TICK         n                        время идёт
+ *   OP_SEND_RESULT  conn, err                следующие отправки в conn не проходят
+ *   OP_CONNECT      conn                     соединение поднять/закрыть
+ *   OP_FRAME        conn, type, len, bytes   управляющий кадр (ping/pong/close)
+ *   OP_COMPLETE     conn, err                транспорт завершает отложенную отправку
  *
- * Sends are accepted into the (stubbed) httpd queue and their completion
- * callbacks only run on OP_COMPLETE — never in the middle of a worker step,
- * which matches the target where the callback runs on the httpd task.
- * OP_SEND_RESULT makes the *queuing* itself fail (callback never runs).
+ * Отправки принимаются транспортом и завершаются только на OP_COMPLETE — это
+ * повторяет поведение устройства, где колбэк завершения приходит от httpd.
+ * OP_SEND_RESULT ломает саму постановку в очередь (завершения не будет).
  *
- * Missing trailing bytes read as 0, so every input is a valid program.
+ * Недостающие байты читаются как 0, поэтому любой вход — корректная программа.
  *
- * FIDs are the same as in ws_server_fuzz.c:
- *   FID 1 — handler + peripheral queue
- *   FID 2 — handler only, no queue
- *   FID 3 — peripheral queue only
+ * Сервисы те же, что в ws_server_fuzz.c.
  *
- * Build: tests/fuzz/build.sh
- * Run:   tests/fuzz/build/ws_server_seq_fuzzer -max_len=4096 corpus_seq/ seeds_seq/
+ * Сборка: tests/fuzz/build.sh
+ * Запуск: tests/fuzz/build/ws_server_seq_fuzzer -max_len=4096 tests/fuzz/seeds_seq/
  */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "web_api.h"
-#include "ws_hal.h"
-#include "ws_transport.h"
-#include "ws_conn_stub.h"
-#include "ws_hal_stub.h"
+#include "api.h"
+#include "platform.h"
+#include "transport.h"
+#include "transport_stub.h"
+#include "system_stub.h"
 
-extern void ws_server_init(void);
-extern void ws_server_on_connect(ws_conn_t *conn);
-extern void ws_server_on_disconnect(ws_conn_t *conn);
-extern void ws_server_on_frame(ws_conn_t *conn, ws_frame_type_t type,
-                                uint8_t *data, size_t len);
-extern void ws_server_test_worker_step(void);
-extern void ws_server_test_reset(void);
-extern void *get_ws_worker_queue(void);
+/* Такт ядра — публичный api_worker: в прошивке его зовёт задача приложения, а
+ * здесь — харнесс (задачи в хосте нет). Ядро у харнесса своё: дескриптор ниже. */
 
-#define FUZZ_FID_FULL          1
-#define FUZZ_FID_HANDLER_ONLY  2
-#define FUZZ_FID_QUEUE_ONLY    3
+#define FUZZ_FID_FULL   "fuzz.full"
+#define FUZZ_FID_ALIVE  "fuzz.alive"
+#define FUZZ_FID_QUEUE  "fuzz.queue"
 
 #define PERIPH_QUEUE_DEPTH     4
 #define CONN_COUNT             2
@@ -72,20 +65,22 @@ enum {
     OP_COUNT
 };
 
-/* How the fake peripheral answers the request it pops (OP_PERIPH arg). */
+/* Как фальшивое устройство отвечает на запрос, который забрало (аргумент OP_PERIPH). */
 enum {
-    PERIPH_ECHO,        /* same id, request payload echoed back          */
-    PERIPH_EMPTY,       /* same id, no payload                           */
-    PERIPH_WRONG_ID,    /* id no call can have (ids are masked to 16 bit) */
-    PERIPH_BROADCAST,   /* id 0 — delivered to every subscriber of FID    */
+    PERIPH_ECHO,        /* ответ по дескриптору вызова, полезная нагрузка как есть */
+    PERIPH_EMPTY,       /* ответ по дескриптору вызова без данных               */
+    PERIPH_NO_CALL,     /* отвечать нечему: пустой дескриптор вызова            */
+    PERIPH_BROADCAST,   /* рассылка всем подписчикам имени FID                  */
     PERIPH_MODE_COUNT
 };
 
-static ws_conn_t *conns[CONN_COUNT];
+static ws_transport_stub_conn_t *conns[CONN_COUNT];
+/* Ядро харнесса: дескриптор создаёт api_init и освобождает api_deinit — так
+ * каждый вход получает чистое ядро, а статического состояния у ядра нет. */
+static api_t *api;
 static int connected[CONN_COUNT];
-static ws_queue_t periph_queue;
 
-/* ── Input reader ─────────────────────────────────────────────────────── */
+/* ── Чтение входа ─────────────────────────────────────────────────────── */
 
 typedef struct {
     const uint8_t *p;
@@ -98,8 +93,6 @@ static uint8_t rd_u8(reader_t *r) {
     return *r->p++;
 }
 
-/* Returns a malloc'd copy of up to `want` bytes (the frame handlers take
- * ownership of the buffer). *out_len gets the real length. */
 static uint8_t *rd_bytes(reader_t *r, size_t want, size_t *out_len) {
     size_t n = want < r->left ? want : r->left;
     uint8_t *buf = malloc(n ? n : 1);
@@ -110,86 +103,166 @@ static uint8_t *rd_bytes(reader_t *r, size_t want, size_t *out_len) {
     return buf;
 }
 
-/* ── Fake endpoints ───────────────────────────────────────────────────── */
+/* ── Фальшивые концы ──────────────────────────────────────────────────── */
 
-static uint8_t fuzz_test_handler(void *call, void **ctx, uint32_t pending,
-                                  uint8_t *data, uint32_t len) {
-    (void)ctx; (void)pending; (void)data; (void)len;
-    uint32_t id;
-    bApiCallGetId(call, &id);
-    bApiCallSendStatus(call, API_CALL_STATUS_EXECUTING);
+static uint8_t fuzz_done_handler(void *call, void **ctx, uint8_t *data, uint32_t len) {
+    (void)ctx; (void)data; (void)len;
+    if (!call) return 0;
+    const uint8_t body[] = "{\"OK\":1}";
+    api_call_send_arg(call, (const char *)body, sizeof(body) - 1);
+    return 0;
+}
+
+static int fuzz_alive_rounds;
+static uint8_t fuzz_alive_handler(void *call, void **ctx, uint8_t *data, uint32_t len) {
+    (void)ctx; (void)data; (void)len;
+    if (!call) return 0;
+    const uint8_t body[] = "{\"ALIVE\":1}";
+    api_call_send_arg(call, (const char *)body, sizeof(body) - 1);
+    return (++fuzz_alive_rounds % 8) != 0;
+}
+
+/* ── Фальшивое устройство ────────────────────────────────────────────────
+ *
+ * Очередь запросов — ВНУТРЕННЕЕ дело сервиса: ядро о ней не знает и просто
+ * зовёт обработчик. Здесь это массив вызовов, которые обработчик забрал и ещё не
+ * завершил; место вызова в массиве лежит в контексте вызова (+1, чтобы 0
+ * означало «слота нет»). */
+static void *periph_calls[PERIPH_QUEUE_DEPTH];
+static uint8_t periph_answered[PERIPH_QUEUE_DEPTH];
+static int periph_n;
+
+static void periph_reset(void) {
+    memset(periph_calls, 0, sizeof(periph_calls));
+    memset(periph_answered, 0, sizeof(periph_answered));
+    periph_n = 0;
+}
+
+static uint8_t fuzz_periph_handler(void *call, void **ctx, uint8_t *data, uint32_t len) {
+    (void)data; (void)len;
+    int idx = (int)(intptr_t)*ctx - 1;
+
+    if (!call) {                                /* снятие: освобождаем слот */
+        if (idx >= 0 && idx < PERIPH_QUEUE_DEPTH) {
+            periph_calls[idx]    = NULL;
+            periph_answered[idx] = 0;
+        }
+        *ctx = NULL;
+        return 0;
+    }
+
+    if (idx >= 0 && idx < PERIPH_QUEUE_DEPTH) {
+        if (!periph_answered[idx])
+            return 1;                           /* устройство ещё думает */
+        periph_calls[idx]    = NULL;
+        periph_answered[idx] = 0;
+        *ctx = NULL;
+        return 0;                               /* ответ ушёл — вызов закрыт */
+    }
+
+    if (periph_n >= PERIPH_QUEUE_DEPTH) {
+        const uint8_t busy[] = "{\"STA\":\"0x80000008\"}";
+        api_call_send_arg(call, (const char *)busy, sizeof(busy) - 1);
+        return 0;
+    }
+    periph_calls[periph_n++] = call;
+    *ctx = (void *)(intptr_t)periph_n;
     return 1;
 }
 
 static void register_test_endpoints(void) {
-    bApiCallRegister(fuzz_test_handler, FUZZ_FID_FULL, NULL);
-    ws_server_register_fid_queue(FUZZ_FID_FULL, periph_queue);
-    bApiCallRegister(fuzz_test_handler, FUZZ_FID_HANDLER_ONLY, NULL);
-    ws_server_register_fid_queue(FUZZ_FID_QUEUE_ONLY, periph_queue);
+    api_call_register(api, fuzz_done_handler,   FUZZ_FID_FULL,  NULL);
+    api_call_register(api, fuzz_alive_handler,  FUZZ_FID_ALIVE, NULL);
+    api_call_register(api, fuzz_periph_handler, FUZZ_FID_QUEUE, NULL);
 }
 
+/* Устройство отвечает на первый забранный вызов. Ответ на КОНКРЕТНЫЙ вызов идёт
+ * через его дескриптор (api_call_send_arg) — так делает любой сервис; оставшиеся
+ * ветки — отказ без вызова и рассылка по имени FID (api_call_group_fid_data). */
 static void periph_answer(uint8_t mode) {
-    webapi_msg_t *req;
-    if (!ws_hal_queue_receive(periph_queue, &req, WS_HAL_WAIT_NONE))
-        return;
-
-    webapi_msg_t resp = { .fid = req->fid, .id = req->id };
-    switch (mode % PERIPH_MODE_COUNT) {
-    case PERIPH_WRONG_ID:  resp.id = 0x10000 | req->id; break;
-    case PERIPH_BROADCAST: resp.id = 0;                 break;
-    default:                                            break;
+    void *call = NULL;
+    int    idx = -1;
+    for (int i = 0; i < periph_n; i++) {
+        if (periph_calls[i] && !periph_answered[i]) { call = periph_calls[i]; idx = i; break; }
     }
-    if ((mode % PERIPH_MODE_COUNT) != PERIPH_EMPTY && req->data && req->len) {
-        resp.data = malloc(req->len);
-        if (resp.data) {
-            memcpy(resp.data, req->data, req->len);
-            resp.len = req->len;
+    const uint8_t body[] = "{\"V\":1}";
+
+    if (!call) {
+        /* Забранных вызовов нет — проверяем оба отказа: рассылка без подписчиков
+         * и ответ без дескриптора вызова. */
+        switch (mode % PERIPH_MODE_COUNT) {
+        case PERIPH_BROADCAST: api_call_group_fid_data(api, FUZZ_FID_ALIVE, (const char *)body, sizeof(body) - 1); break;
+        default:               api_call_send_arg(NULL, (const char *)body, sizeof(body) - 1); break;
         }
+        return;
     }
-    if (!ws_hal_queue_send(get_ws_worker_queue(), &resp, WS_HAL_WAIT_NONE))
-        free(resp.data);
-    free(req->data);
-    free(req);
+
+    switch (mode % PERIPH_MODE_COUNT) {
+    case PERIPH_NO_CALL:
+        /* Отвечать нечему: дескриптор вызова пуст. */
+        api_call_send_arg(NULL, (const char *)body, sizeof(body) - 1);
+        return;
+    case PERIPH_BROADCAST:
+        /* Рассылка по имени FID: адресована подписчикам, а не этому вызову. */
+        api_call_group_fid_data(api, FUZZ_FID_ALIVE, (const char *)body, sizeof(body) - 1);
+        return;
+    case PERIPH_EMPTY:
+        api_call_send_arg(call, "", 0);
+        break;
+    default:
+        api_call_send_arg(call, (const char *)body, sizeof(body) - 1);
+        break;
+    }
+    periph_answered[idx] = 1;               /* закроется следующим тактом */
 }
 
-static void drain_queues(void) {
-    webapi_msg_t *req;
-    while (ws_hal_queue_receive(periph_queue, &req, WS_HAL_WAIT_NONE)) {
-        free(req->data);
-        free(req);
-    }
-    webapi_msg_t resp;
-    while (ws_hal_queue_receive(get_ws_worker_queue(), &resp, WS_HAL_WAIT_NONE))
-        free(resp.data);
-}
-
-static const ws_frame_type_t frame_types[] = {
-    WS_FRAME_CONT, WS_FRAME_BINARY, WS_FRAME_CLOSE, WS_FRAME_PING, WS_FRAME_PONG,
+/* Типы кадров уровня WebSocket, которые может подать вход. */
+static const ws_transport_stub_frame_t frame_types[] = {
+    WS_STUB_FRAME_CONT, WS_STUB_FRAME_TEXT, WS_STUB_FRAME_CLOSE,
+    WS_STUB_FRAME_PING, WS_STUB_FRAME_PONG,
 };
 
-/* ── libFuzzer entry points ───────────────────────────────────────────── */
+static void connect_conn(int c, int up) {
+    if (up) {
+        ws_transport_stub_set_deferred(conns[c], 1);
+        if (conns[c] == NULL || connected[c]) return;
+        conns[c] = ws_transport_stub_connect(c + 1);
+        connected[c] = 1;
+    } else {
+        ws_transport_stub_disconnect(conns[c]);
+        connected[c] = 0;
+    }
+}
+
+static void rearm(void) {
+    /* Транспорт снимаем раньше ядра: он доводит до конца отложенные отправки, и
+     * ядро освобождает свои буферы ответов. Затем ядро снимается целиком
+     * (api_deinit отписывает его от транспорта) и заводится заново. */
+    ws_transport_stub_reset();
+    api_deinit(api);
+    periph_reset();
+    api = ws_transport_stub_init();
+    for (int i = 0; i < CONN_COUNT; i++) {
+        conns[i] = ws_transport_stub_connect(i + 1);
+        ws_transport_stub_set_deferred(conns[i], 1);
+        connected[i] = 1;
+    }
+    register_test_endpoints();
+}
+
+/* ── Точки входа libFuzzer ────────────────────────────────────────────── */
 
 int LLVMFuzzerInitialize(int *argc, char ***argv) {
     (void)argc;
     (void)argv;
-    ws_server_init();
-    periph_queue = ws_hal_queue_create(PERIPH_QUEUE_DEPTH, sizeof(webapi_msg_t *));
-    for (int i = 0; i < CONN_COUNT; i++) {
-        conns[i] = ws_conn_stub_make(i + 1);
-        ws_conn_stub_set_deferred(conns[i], 1);
-    }
-    register_test_endpoints();
+    rearm();
     return 0;
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len) {
     reader_t r = { data, len };
 
-    for (int i = 0; i < CONN_COUNT; i++) {
-        ws_conn_stub_set_send_result(conns[i], 0);
-        ws_server_on_connect(conns[i]);
-        connected[i] = 1;
-    }
+    fuzz_alive_rounds = 0;
 
     while (r.left) {
         uint8_t op = rd_u8(&r) % OP_COUNT;
@@ -198,54 +271,51 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t len) {
             int c = rd_u8(&r) % CONN_COUNT;
             size_t n;
             uint8_t *buf = rd_bytes(&r, rd_u8(&r), &n);
-            if (buf) ws_server_on_frame(conns[c], WS_FRAME_TEXT, buf, n);
+            if (buf && connected[c])
+                ws_transport_stub_frame(conns[c], WS_STUB_FRAME_TEXT, buf, n, 1);
+            free(buf);
             break;
         }
         case OP_STEP:
-            ws_server_test_worker_step();
+            api_worker(api);
             break;
         case OP_PERIPH:
             periph_answer(rd_u8(&r));
             break;
         case OP_TICK:
-            ws_hal_stub_advance_tick((uint32_t)rd_u8(&r) * 16);
+            system_stub_advance_time((uint32_t)rd_u8(&r) * 16);
             break;
         case OP_SEND_RESULT: {
             int c = rd_u8(&r) % CONN_COUNT;
-            ws_conn_stub_set_send_result(conns[c], (rd_u8(&r) & 1) ? -1 : 0);
+            ws_transport_stub_set_send_result(conns[c],
+                (rd_u8(&r) & 1) ? TRANSPORT_FAULT : TRANSPORT_OK);
             break;
         }
         case OP_CONNECT: {
             int c = rd_u8(&r) % CONN_COUNT;
-            if (connected[c]) ws_server_on_disconnect(conns[c]);
-            else              ws_server_on_connect(conns[c]);
-            connected[c] = !connected[c];
+            connect_conn(c, !connected[c]);
             break;
         }
         case OP_FRAME: {
             int c = rd_u8(&r) % CONN_COUNT;
-            ws_frame_type_t t = frame_types[rd_u8(&r) % (sizeof(frame_types) / sizeof(frame_types[0]))];
+            ws_transport_stub_frame_t t = frame_types[rd_u8(&r) % 5];
             size_t n;
             uint8_t *buf = rd_bytes(&r, rd_u8(&r), &n);
-            if (buf) ws_server_on_frame(conns[c], t, buf, n);
+            if (buf && connected[c]) ws_transport_stub_frame(conns[c], t, buf, n, 1);
+            free(buf);
             break;
         }
         case OP_COMPLETE: {
             int c = rd_u8(&r) % CONN_COUNT;
-            ws_conn_stub_complete_pending(conns[c], (rd_u8(&r) & 1) ? -1 : 0);
+            ws_transport_stub_complete_pending(conns[c],
+                (rd_u8(&r) & 1) ? TRANSPORT_FAULT : TRANSPORT_OK);
             break;
         }
+        default:
+            break;
         }
     }
 
-    for (int i = 0; i < CONN_COUNT; i++)
-        ws_conn_stub_complete_pending(conns[i], 0);
-    for (int i = 0; i < CONN_COUNT; i++) {
-        if (connected[i]) ws_server_on_disconnect(conns[i]);
-        connected[i] = 0;
-    }
-    drain_queues();
-    ws_server_test_reset();
-    register_test_endpoints();
+    rearm();
     return 0;
 }

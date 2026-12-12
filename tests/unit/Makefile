@@ -5,52 +5,96 @@ BUILD    := build
 # ── Compiler flags ────────────────────────────────────────────────────────
 INCLUDES := \
     -Istubs \
-    -I$(ROOT)/ws_server/include \
+    -I$(ROOT)/api/include \
+    -I$(ROOT)/transport/include \
+    -I$(ROOT)/platform/include \
     -I$(ROOT)/CodeLibrary/CL \
-    -I$(ROOT)/json/cJSON \
+    -I$(ROOT)/CodeLibrary/CL/Proto \
+    -I$(ROOT)/json/jsmn \
     -I$(ROOT)/json \
     -I$(ROOT)/main \
     -I$(CPPUTEST)/include
 
-# ASan/UBSan: regression tests for memory bugs (use-after-free, NULL
-# writes) only fail reliably under a sanitizer. UBSan is made fatal —
-# by default it only prints and the run still reports OK.
+# ASan/UBSan: regression tests for memory bugs (use-after-free, NULL writes)
+# only fail reliably under a sanitizer; UBSan made fatal (по умолчанию он только
+# печатает, и прогон всё равно рапортует OK). Рантайма в тулчейне может не быть
+# (MinGW-w64 без libasan/libubsan) — тогда сборка падает с "cannot find -lasan",
+# поэтому включаем санитайзеры только если тулчейн их действительно несёт.
+# Явный "make SANITIZE=..." по-прежнему главнее.
+# Рантайм ищется под именами обоих тулчейнов: .so — Linux, .dll.a — MinGW
+# (на ненайденное имя -print-file-name отвечает им же, wildcard даёт пусто).
+san_lib = $(wildcard $(shell $(CC) -print-file-name=lib$(1).so) \
+                     $(shell $(CC) -print-file-name=lib$(1).dll.a))
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer
+ifeq ($(call san_lib,asan),)
+SANITIZE :=
+else ifeq ($(call san_lib,ubsan),)
+SANITIZE :=
+endif
 
-CFLAGS   := -Wall -Wextra -g -DWS_SERVER_TEST -DAPIH_UART_TEST $(SANITIZE) $(INCLUDES)
-CXXFLAGS := -Wall -Wextra -g -DWS_SERVER_TEST -DAPIH_UART_TEST $(SANITIZE) $(INCLUDES)
+# APIH_UART_TEST / APIH_HOST_TEST — точки входа для тестов: службы отдают под ними
+# свой сброс состояния, а apih_sys_internal.h подключает тень app.h вместо
+# прошивочного (см. apih_uart.c, apih_fw.c).
+CFLAGS   := -Wall -Wextra -g -DAPIH_UART_TEST -DAPIH_HOST_TEST $(SANITIZE) $(INCLUDES)
+CXXFLAGS := -Wall -Wextra -g -DAPIH_UART_TEST -DAPIH_HOST_TEST $(SANITIZE) $(INCLUDES)
 LDFLAGS  := -L$(CPPUTEST)/lib -lCppUTest -lCppUTestExt $(SANITIZE)
 
 # ── Source → object mapping ───────────────────────────────────────────────
 # VPATH lets Make find sources by basename without per-rule path repetition.
+# Компонент transport — только заголовки (transport.h): исходников у него нет, в
+# VPATH ему делать нечего, хватает -I выше.
 VPATH := \
-    $(ROOT)/ws_server/src \
+    $(ROOT)/api/src \
     $(ROOT)/main \
-    $(ROOT)/json/cJSON \
     $(ROOT)/json \
+    $(ROOT)/json/jsmn \
     $(ROOT)/CodeLibrary/CL/DataStructures/Src \
     $(ROOT)/CodeLibrary/CL/Converters/Src \
+    $(ROOT)/CodeLibrary/CL/Workflow/Src \
+    $(ROOT)/CodeLibrary/CL/Proto/Src \
     stubs
 
 C_SRCS := \
-    ws_server.c \
-    ws_frame_parser.c \
+    api_core.c \
     apih_uart.c \
-    cJSON.c \
+    apih_fw.c \
+    apih_files.c \
+    fs_store_stub.c \
+    apih_modbus.c \
+    ModBus.c \
+    apih_sys_common.c \
+    web_iface_policy.c \
+    fs_path.c \
+    ws_msg.c \
+    uart_rx_pump.c \
+    SegmentedRing.c \
+    GwJson.c \
+    jsmn.c \
     LinkedList.c \
+    Event.c \
     Mem.c \
     Str.c \
     Base64Encoding.c \
-    cJSON_helpers.c \
-    ws_hal_stub.c \
-    ws_conn_stub.c \
-    gw_uart_stub.c
+    system_stub.c \
+    transport_stub.c \
+    gw_uart_stub.c \
+    net_stub.c \
+    esp_ota_stub.c \
+    esp_rom_md5_stub.c
 
 CPP_SRCS := \
     AllTests.cpp \
-    WsFrameParserTest.cpp \
+    GwJsonTest.cpp \
     WsServerTest.cpp \
-    ApihUartTest.cpp
+    ApihUartTest.cpp \
+    ApihFwTest.cpp \
+    ApihFilesTest.cpp \
+    ApihModbusTest.cpp \
+    WebIfacePolicyTest.cpp \
+    FsPathTest.cpp \
+    WsMsgTest.cpp \
+    SegRingTest.cpp \
+    UartRxPumpTest.cpp
 
 C_OBJS   := $(patsubst %.c,  $(BUILD)/%.o, $(C_SRCS))
 CPP_OBJS := $(patsubst %.cpp,$(BUILD)/%.o, $(CPP_SRCS))
@@ -73,11 +117,17 @@ $(OBJS): Makefile
 $(TARGET): $(OBJS) | $(BUILD)
 	g++ $^ $(LDFLAGS) -o $@
 
+# -MMD: рядом с объектом кладётся список заголовков, от которых он зависит.
+# Без этого правка uart.h/app.h не пересобирала объекты, и тесты падали на
+# старых объектах со старой раскладкой структур (проверено: три теста «падали»
+# из-за устаревшего gw_uart_stub.o после добавления поля в gw_uart_config_t).
 $(BUILD)/%.o: %.c | $(BUILD)
-	gcc $(CFLAGS) -c $< -o $@
+	gcc $(CFLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/%.o: %.cpp | $(BUILD)
-	g++ $(CXXFLAGS) -c $< -o $@
+	g++ $(CXXFLAGS) -MMD -MP -c $< -o $@
+
+-include $(C_OBJS:.o=.d) $(CPP_OBJS:.o=.d)
 
 $(BUILD):
 	mkdir -p $@

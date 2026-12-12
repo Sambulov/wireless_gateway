@@ -1,9 +1,100 @@
 CONFIG_HTTPD_WS_SUPPORT=y
+# esp_http_server >= v6 answers the WebSocket handshake itself and does not call
+# the URI handler for it, so the session is created in ws_post_handshake_cb
+# (see main/ws_transport_httpd.c).
+CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y
+# Заголовки запроса: у реального браузера обычный GET (User-Agent, Accept,
+# Accept-Language, Cookie, If-None-Match) — 500-700 байт, а WS-рукопожатие
+# (Sec-WebSocket-Key, Upgrade, Origin, Sec-WebSocket-Extensions) — до ~1 КБ.
+# Умолчание IDF (1024) впритык, а 512, оставшееся в sdkconfig от старой
+# конфигурации, давало 431 «Header fields are too long» на загрузке страниц
+# и срыв WS-подключения со страницы конфигурации. Буфер растёт по мере
+# надобности (realloc), поэтому запас ничего не стоит.
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
+# WPA3/SAE is off on purpose: the supplicant plus SAE crypto cost about 63 KB of
+# the application partition, which is the tightest resource here. The gateway
+# runs WPA2-PSK on its access point and connects to WPA2 networks only. Turn
+# these back on only after the app partition has room for them.
+# CONFIG_ESP_WIFI_ENABLE_WPA3_SAE is not set
+# CONFIG_ESP_WIFI_ENABLE_SAE_H2E is not set
+# CONFIG_ESP_WIFI_ENABLE_SAE_PK is not set
+# CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT is not set
+# CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA is not set
 # Two httpd instances (HTTP file server + dedicated WS server, see
-# start_webserver()/start_ws_server() in main/web_server.c) plus the TFTP
-# server share this single global socket pool; the IDF default of 10 is
-# not enough headroom for two httpd instances at once.
-CONFIG_LWIP_MAX_SOCKETS=16
+# start_webserver()/start_ws_server() in main/web_server.c) share this single
+# global socket pool; the IDF default of 10 is not enough headroom for two
+# httpd instances at once.
+CONFIG_LWIP_MAX_SOCKETS=48
+# Потолок ОДНОВРЕМЕННЫХ TCP-соединений (MEMP_NUM_TCP_PCB). Умолчание 16 — это
+# ровно то, из-за чего три открытые вкладки (по шесть keep-alive соединений) уже
+# не оставляли места ни новым страницам, ни WebSocket: HTTP и WS делят один
+# счётчик. 40 соответствует сумме пулов веб-слоя плюс запас.
+CONFIG_LWIP_MAX_ACTIVE_TCP=40
+# MSL (умолчание 60 с) — это сколько закрытое соединение висит в TIME_WAIT: два
+# MSL, то есть до двух минут. Платы TCP общие с MAX_ACTIVE_TCP, поэтому после
+# шквала переподключений они кончаются и прибор «вязнет» на минуты: отдача
+# рвётся, новые соединения еле ползут. 10 с достаточно для LAN и освобождает
+# платы в шесть раз быстрее.
+CONFIG_LWIP_TCP_MSL=10000
+# Крайняя мера при потерях: сколько раз пробуем дослать сегмент. Умолчание 12 при
+# минимальном RTO 300 мс — это около минуты мучений, прежде чем соединение
+# оборвётся, и всё это время страница «грузится». Шести попыток (~10 с) хватает,
+# чтобы пережить короткую заминку эфира и не держать клиента.
+CONFIG_LWIP_TCP_MAXRTX=6
+# Wi-Fi RX-буферы: на приборе работают ОБА интерфейса (точка доступа и станция),
+# а статических буферов было 10 — при отдаче файла подтверждения не успевали
+# приниматься и терялись, отсюда рывки и обрывы по таймауту ретрансмиссий.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=12
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
+# Пулы веб-слоя (значения по умолчанию те же, что в main/Kconfig.projbuild):
+# порт страниц 20 (три вкладки браузера по шесть keep-alive соединений),
+# порт WebSocket 10 (он общий для AP и STA), соединений транспорта 10.
+# Сумма пулов плюс запас на служебные сокеты обязана влезать в MAX_SOCKETS —
+# это проверяется _Static_assert в main/app.c.
+CONFIG_WEB_SERVER_MAX_CLIENTS=20
+CONFIG_WEB_SOCKET_MAX_CLIENTS=10
+CONFIG_WS_TRANSPORT_MAX_CONNS=10
+# В эфире 2.4 ГГц потери — норма (соседние сети, свой же softAP на том же
+# канале). При минимальном RTO 1,5 с каждый потерянный сегмент останавливает
+# окно на полторы секунды, и отдача файла в 0,5 МБ растягивается на десятки
+# секунд, хотя мелкие ответы летают. 300 мс — минимальный RTO lwIP.
+CONFIG_LWIP_TCP_RTO_TIME=300
+# Браузер открывает до 6 соединений на узел за раз. Задача httpd одна на порт и,
+# пока отдаёт файл, accept() не зовёт — при очереди 6 часть SYN отбрасывалась, и
+# запросы «просто не подключались». 16 — с запасом на страницу из семи файлов.
+CONFIG_LWIP_TCP_ACCEPTMBOX_SIZE=16
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+# Оптимизация по размеру: приложение упирается в раздел OTA, а -Og (отладочный
+# уровень по умолчанию) даёт образ на 10-20 % больше.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+# Такт ядра — 1 мс (API_WORK_PERIOD_MS в api.h): при 100 Гц по умолчанию
+# pdMS_TO_TICKS(1) == 0, задача такта не спит вовсе и душит IDLE0 до watchdog.
+CONFIG_FREERTOS_HZ=1000
+# На плате стоит флешка Boya: без этого драйвера IDF работает через generic и
+# предупреждает в каждой загрузке.
+CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
+# Мягкая точка доступа: имя и пароль по умолчанию НЕ задаются — устройство
+# генерирует их из MAC (SSID "WG-<три последних байта AP MAC>", пароль — 10
+# символов из хеша MAC, см. wifi_ap_credentials_default() в main/nvs_config.c).
+# Заданные здесь значения перебивают генерацию.
+CONFIG_WIFI_AP_DEFAULT_SSID=""
+CONFIG_WIFI_AP_DEFAULT_PASS=""
+# Станция по умолчанию выключена (пустой SSID): шлюз поднимает только свою точку
+# доступа, а к внешней сети подключается, когда её зададут через wifi.sta.
+CONFIG_WIFI_STA_DEFAULT_SSID=""
+CONFIG_WIFI_STA_DEFAULT_PASS=""
+
+# ── Распиновка платы (меню "Board configuration") ────────────────────────────
+# Значения совпадают с прежним main/board_config.h: uart0 — консоль 1/3/RTS22,
+# uart1 — 19/18/RTS21, uart2 — 17/16/RTS23. -1 означает «пин не назначен».
+CONFIG_GW_UART0_TX=1
+CONFIG_GW_UART0_RX=3
+CONFIG_GW_UART0_RTS=22
+CONFIG_GW_UART1_TX=19
+CONFIG_GW_UART1_RX=18
+CONFIG_GW_UART1_RTS=21
+CONFIG_GW_UART2_TX=17
+CONFIG_GW_UART2_RX=16
+CONFIG_GW_UART2_RTS=23
