@@ -135,6 +135,25 @@ async def test_terminal_config_frames_fuzz(page, gw, seed):
     await assert_shows_rx_while_connected(page, fz, seed)
 
 
+async def test_terminal_stays_connected_like_gw_serve(page, gw):
+    """Кадры без запроса — только приём (как в gw.serve): окно применения
+    прошло, сеанс жив."""
+    await page.clock.install()
+    FuzzGateway(gw, seed=0, noise=0, interval=0.05, delay_max=0,
+                feeds=lambda fid: fid.endswith(".rx")).install()
+    await page.goto(gw.url("terminal/"))
+    await page.wait_for_selector(".xterm-rows")
+    await page.click("#connect-btn")
+    await page.wait_for_function(STATUS_IS.format("подключено"))
+    # ответ на подписку настроек идёт после подтверждения приёма: пришедший
+    # после перемотки часов страницы, он был бы вне окна применения — наяву
+    # он приходит в окне, поэтому сначала дожидаемся его
+    await page.wait_for_timeout(300)
+    await page.clock.fast_forward(APPLY_WINDOW_MS + 1000)
+    await page.wait_for_timeout(500)                # кадры приёма идут наяву
+    assert await on_line(page), await page.text_content("#status-text")
+
+
 @pytest.mark.xfail(strict=True, reason="в окно 3 с после своего применения любой кадр "
                    "настроек считается своим: надо признать своим ответ с cfgSid, а "
                    "отличающуюся рассылку без SID после него — чужой")

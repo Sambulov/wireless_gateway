@@ -26,7 +26,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 async def run(opts):
     gw = TestGateway(opts.root, host=opts.host, port=opts.port, extra_ports=(opts.port + 1,))
     await gw.start()
-    FuzzGateway(gw, seed=opts.seed, noise=opts.noise, interval=opts.interval).install()
+    # Кадры без запроса — только приём: случайная рассылка настроек порта
+    # (uartN.config) для терминала — смена настроек другим клиентом, и он рвёт
+    # сеанс через 3 с после подключения. Её проверяет e2e, а не ручной просмотр.
+    FuzzGateway(gw, seed=opts.seed, noise=opts.noise, interval=opts.interval,
+                feeds=lambda fid: fid.endswith(".rx")).install()
     gw.route("sys.files", sys_files)
     # без ?gw страница идёт на 8081, только если открыта с 8080 — иначе подскажем
     hint = "" if opts.port == 8080 else f"   страницы открывать так: {gw.url()}"

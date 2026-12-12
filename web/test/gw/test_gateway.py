@@ -230,6 +230,15 @@ async def test_feed_by_interval(gw, ws):
     assert sum(1 for f in got if "SID" not in f) >= 2
 
 
+async def test_feeds_limits_frames_without_request(gw, ws):
+    fz = FuzzGateway(gw, seed=0, noise=0, delay_max=0, feeds=lambda f: f.endswith(".rx")).install()
+    for text in ('{"FID":"uart2.rx","SID":1,"ARG":{"RDL":200}}', '{"FID":"uart2.config","SID":2}'):
+        await ws.send_str(text)
+    await frames(ws, 0.1)
+    await fz.feed()
+    assert [json.loads(f)["FID"] for f in await frames(ws, 0.2)] == ["uart2.rx"]
+
+
 async def test_rx_sends_bytes_as_firmware_frames(gw, ws):
     fz = FuzzGateway(gw).install()
     await gw.expect_connect()

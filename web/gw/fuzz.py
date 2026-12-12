@@ -234,10 +234,11 @@ class Fuzz(random.Random):
 class FuzzGateway:
     """Маршрут TestGateway на все FID: ответы и кадры от генератора."""
 
-    def __init__(self, gw, seed=0, noise=0.2, interval=None, delay_max=0.5):
+    def __init__(self, gw, seed=0, noise=0.2, interval=None, delay_max=0.5, feeds=None):
         self.gw, self.seed = gw, seed
         self.noise = noise              # доля ответов не по форме API
         self.interval = interval        # секунд между кадрами feed(); None — только по вызову
+        self.feeds = feeds              # fid → bool: каким FID страницы feed() шлёт кадры; None — всем
         self.delay_max = delay_max
         self._fuzz = {}
 
@@ -262,8 +263,9 @@ class FuzzGateway:
         return sorted({f for c in self.gw.connections for f in c.sids})
 
     async def feed(self, fid=None):
-        """Кадр без SID от генератора: по fid или по каждому FID страницы."""
-        for f in [fid] if fid else self.page_fids():
+        """Кадр без SID от генератора: по fid или по каждому FID страницы из feeds."""
+        fids = [fid] if fid else [f for f in self.page_fids() if self.feeds is None or self.feeds(f)]
+        for f in fids:
             await self.gw.push(f, self._feed_arg(f))
 
     async def rx(self, fid, data: bytes, boundary="#"):
