@@ -2,9 +2,10 @@
 """Страницы прибора без ESP: статика + шлюз-посредник, отвечающий данными фаззинга.
 
     web/.venv/bin/python -m gw.serve            (из каталога web/)
-    → http://127.0.0.1:8080/terminal/
+    → http://127.0.0.1:8080/ — главная, на ней все страницы
 
-Прибора нет: на любой запрос — ответ генератора gw/fuzz.py, а раз в
+Прибора нет: на любой запрос — ответ генератора gw/fuzz.py (кроме sys.files —
+настоящий список файлов --root, чтобы главная показывала страницы), а раз в
 --interval секунд — кадр по каждому FID, который страница вызывала. Тот же
 --seed — те же данные. --noise 0 — только ответы по форме API.
 
@@ -15,6 +16,7 @@ import argparse
 import asyncio
 import pathlib
 
+from .files import sys_files
 from .fuzz import FuzzGateway
 from .gateway import TestGateway
 
@@ -25,8 +27,9 @@ async def run(opts):
     gw = TestGateway(opts.root, host=opts.host, port=opts.port, extra_ports=(opts.port + 1,))
     await gw.start()
     FuzzGateway(gw, seed=opts.seed, noise=opts.noise, interval=opts.interval).install()
+    gw.route("sys.files", sys_files)
     # без ?gw страница идёт на 8081, только если открыта с 8080 — иначе подскажем
-    hint = "" if opts.port == 8080 else f"   страницы открывать так: {gw.url('terminal/')}"
+    hint = "" if opts.port == 8080 else f"   страницы открывать так: {gw.url()}"
     print(f"gw: http://{opts.host}:{opts.port}/  WS /api на :{opts.port} и :{opts.port + 1}"
           f"  fuzz: seed={opts.seed} noise={opts.noise} кадры раз в {opts.interval} с{hint}",
           flush=True)

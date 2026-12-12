@@ -1,613 +1,132 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SUTO S111</title>
-    <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { font-family: monospace; background: #0d1117; color: #c9d1d9; padding: 16px; }
-
-        h1 { color: #58a6ff; font-size: 1.3em; letter-spacing: 2px; margin-bottom: 4px; }
-        h2 { color: #8b949e; font-size: 0.9em; letter-spacing: 1px; margin: 16px 0 8px; text-transform: uppercase; }
-
-        .info-bar {
-            display: flex; gap: 20px; flex-wrap: wrap;
-            font-size: 0.8em; color: #8b949e; margin-bottom: 14px;
-            padding: 8px 0; border-bottom: 1px solid #21262d;
-        }
-        .info-bar span b { color: #c9d1d9; }
-
-        .toolbar {
-            display: flex; align-items: center; gap: 12px;
-            flex-wrap: wrap; margin-bottom: 14px;
-        }
-        .badge { display: inline-block; padding: 3px 12px; border-radius: 12px; font-size: 0.78em; }
-        .badge.ok  { background: #1f4f2a; color: #56d364; }
-        .badge.err { background: #4f1f1f; color: #f85149; }
-
-        .toolbar label { font-size: 0.82em; color: #8b949e; }
-        .toolbar input[type=number], .toolbar select {
-            background: #161b22; border: 1px solid #30363d; color: #c9d1d9;
-            padding: 4px 8px; border-radius: 6px; font-family: monospace;
-        }
-        .toolbar button {
-            background: #161b22; border: 1px solid #30363d; color: #8b949e;
-            padding: 4px 12px; border-radius: 6px; cursor: pointer; font-family: monospace;
-        }
-        .toolbar button:hover { border-color: #58a6ff; color: #58a6ff; }
-
-        /* measurements table */
-        table { border-collapse: collapse; width: 100%; font-size: 0.88em; }
-        th {
-            background: #161b22; color: #58a6ff; padding: 7px 10px;
-            text-align: left; border-bottom: 2px solid #21262d;
-        }
-        td { padding: 6px 10px; border-bottom: 1px solid #21262d; vertical-align: middle; }
-        tr:hover > td { background: rgba(33,38,45,0.6); }
-
-        .col-addr { color: #484f58; font-size: 0.82em; white-space: nowrap; }
-        .col-val  { font-weight: bold; color: #e6edf3; min-width: 90px; display: inline-block; }
-        .col-unit { color: #484f58; font-size: 0.8em; margin-left: 3px; }
-        .col-desc { color: #8b949e; font-size: 0.82em; }
-
-        @keyframes flash { 0% { color: #79c0ff; } 100% { color: #e6edf3; } }
-        .flash { animation: flash 0.5s ease-out; }
-
-        .section-row td {
-            background: #161b22; color: #58a6ff; font-size: 0.76em;
-            padding: 5px 10px 3px; text-transform: uppercase; letter-spacing: 1px;
-            border-top: 2px solid #21262d; border-bottom: 1px solid #21262d;
-        }
-
-        /* config section */
-        .config-grid {
-            display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px;
-        }
-        .config-card {
-            background: #161b22; border: 1px solid #21262d; border-radius: 8px;
-            padding: 14px 18px; min-width: 260px;
-        }
-        .config-card h3 { color: #8b949e; font-size: 0.82em; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 1px; }
-        .cfg-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-        .cfg-row label { font-size: 0.82em; color: #8b949e; min-width: 130px; }
-        .cfg-row input, .cfg-row select {
-            background: #0d1117; border: 1px solid #30363d; color: #c9d1d9;
-            padding: 3px 7px; border-radius: 4px; font-family: monospace;
-            flex: 1;
-        }
-        .cfg-row input:focus, .cfg-row select:focus { border-color: #58a6ff; outline: none; }
-        .btn {
-            background: #21262d; border: 1px solid #30363d; color: #8b949e;
-            padding: 5px 14px; border-radius: 6px; cursor: pointer; font-family: monospace;
-            font-size: 0.85em; margin-top: 4px;
-        }
-        .btn:hover { border-color: #58a6ff; color: #58a6ff; }
-        .btn.danger { border-color: #6e2020; color: #f85149; }
-        .btn.danger:hover { background: #4f1f1f; }
-        .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
-
-        #poll-ts { margin-top: 10px; font-size: 0.72em; color: #484f58; display: flex; gap: 20px; }
-        #rtt-val { color: #79c0ff; font-weight: bold; }
-
-        .write-timing {
-            display: flex; gap: 24px; flex-wrap: wrap;
-            margin-top: 14px; padding: 10px 14px;
-            background: #161b22; border: 1px solid #21262d; border-radius: 8px;
-            font-size: 0.78em; color: #8b949e;
-        }
-        .write-timing .wt-field { display: flex; flex-direction: column; gap: 2px; }
-        .write-timing .wt-label { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.5px; }
-        .write-timing .wt-val   { font-family: monospace; color: #c9d1d9; font-size: 1.1em; }
-        .write-timing .wt-val.wt-rtt { color: #79c0ff; font-weight: bold; font-size: 1.3em; }
-        .write-timing .wt-val.wt-err { color: #f85149; }
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Шлюз — страницы прибора</title>
+<style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; background: #f0f2f5; color: #1a1a2e; font: 13px 'Segoe UI', system-ui, sans-serif; }
+    header {
+        display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 0 16px; min-height: 52px;
+        background: linear-gradient(135deg, #1a1a2e 0%, #16213e 60%, #0f3460 100%); color: #e0e6f0;
+    }
+    header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .5px; }
+    #state { color: #aab4c8; }
+    #state.err { color: #f87171; }
+    main { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px; }
+    a.page {
+        flex: 0 1 280px; display: block; padding: 14px 16px; border-radius: 10px; background: #fff;
+        box-shadow: 0 2px 10px rgba(0,0,0,.08); color: inherit; text-decoration: none;
+    }
+    a.page:hover { background: #f0f7ff; }
+    a.page b { display: block; font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+    a.page span { color: #6b7280; font-size: 12px; }
+</style>
 </head>
 <body>
-    <h1>SUTO S111</h1>
+<header>
+    <h1>Шлюз — страницы прибора</h1>
+    <span id="state">ищем страницы…</span>
+</header>
+<main id="pages"></main>
 
-    <div class="info-bar">
-        <span>Модель: <b id="dev-model">—</b></span>
-        <span>S/N: <b id="dev-serial">—</b></span>
-        <span>Firmware: <b id="dev-fw">—</b></span>
-        <span>Время: <b id="dev-time">—</b></span>
-    </div>
+<script src="terminal/gateway_url.js"></script>
+<script src="home.js"></script>
+<script>
+    const OPEN_TIMEOUT_MS = 5000;
+    const REPLY_TIMEOUT_MS = 5000;
 
-    <div class="toolbar">
-        <span id="ws-status" class="badge err">Нет соединения</span>
-        <label>MB адрес:&nbsp;<input type="number" id="mb-addr" value="1" min="1" max="247" style="width:60px"></label>
-        <label>UART:&nbsp;
-            <select id="uart-sel">
-                <option value="uart1.modbus">UART1</option>
-                <option value="uart2.modbus" selected>UART2 (RS-485)</option>
-            </select>
-        </label>
-        <button onclick="reconnect()">Переподключить</button>
-    </div>
-
-    <h2>Измерения</h2>
-    <table>
-        <thead>
-            <tr>
-                <th>Рег.</th>
-                <th>Параметр</th>
-                <th>Значение</th>
-                <th>Описание</th>
-            </tr>
-        </thead>
-        <tbody id="meas-body"></tbody>
-    </table>
-    <div id="poll-ts">
-        <span>Опрос: <span id="poll-time">—</span></span>
-        <span>RTT: <span id="rtt-val">—</span> мс</span>
-    </div>
-
-    <h2>Конфигурация</h2>
-    <div class="config-grid">
-
-        <!-- System params -->
-        <div class="config-card">
-            <h3>Системные параметры (инстр. 1001)</h3>
-            <div class="cfg-row">
-                <label>Схема подключения</label>
-                <select id="cfg-wiring">
-                    <option value="0">3P4W_4CT</option>
-                    <option value="1">3P4W_3CT</option>
-                    <option value="2">3P3W_2CT</option>
-                    <option value="3">1P2W</option>
-                    <option value="4">3P4W_Rogowski</option>
-                    <option value="5">3P3W_Rogowski</option>
-                </select>
-            </div>
-            <div class="cfg-row">
-                <label>Частота сети, Гц</label>
-                <select id="cfg-freq">
-                    <option value="50">50</option>
-                    <option value="60">60</option>
-                </select>
-            </div>
-            <div class="cfg-row">
-                <label>Номин. напряжение, В</label>
-                <input type="number" id="cfg-vnom" value="220" min="1" max="60000">
-            </div>
-            <button class="btn" onclick="sendSysParams()">Записать</button>
-        </div>
-
-        <!-- Comm params -->
-        <div class="config-card">
-            <h3>Связь (инстр. 1210)</h3>
-            <div class="cfg-row">
-                <label>Адрес устройства</label>
-                <input type="number" id="cfg-addr" value="1" min="1" max="247">
-            </div>
-            <div class="cfg-row">
-                <label>Скорость</label>
-                <select id="cfg-baud">
-                    <option value="0">2400</option>
-                    <option value="1">4800</option>
-                    <option value="2" selected>9600</option>
-                    <option value="3">19200</option>
-                    <option value="4">38400</option>
-                    <option value="5">57600</option>
-                    <option value="6">115200</option>
-                </select>
-            </div>
-            <div class="cfg-row">
-                <label>Чётность</label>
-                <select id="cfg-parity">
-                    <option value="0">None</option>
-                    <option value="1">Odd</option>
-                    <option value="2">Even</option>
-                </select>
-            </div>
-            <div class="cfg-row">
-                <label>Стоп-биты</label>
-                <select id="cfg-stop">
-                    <option value="1">1</option>
-                    <option value="2">2</option>
-                </select>
-            </div>
-            <button class="btn" onclick="sendCommParams()">Записать</button>
-        </div>
-
-        <!-- UART port config -->
-        <div class="config-card">
-            <h3>UART шлюза</h3>
-            <div class="cfg-row">
-                <label>Скорость</label>
-                <select id="uart-baud">
-                    <option value="1200">1200</option>
-                    <option value="2400">2400</option>
-                    <option value="4800">4800</option>
-                    <option value="9600">9600</option>
-                    <option value="19200">19200</option>
-                    <option value="38400">38400</option>
-                    <option value="57600">57600</option>
-                    <option value="115200" selected>115200</option>
-                </select>
-            </div>
-            <div class="cfg-row">
-                <label>Биты данных</label>
-                <select id="uart-wl">
-                    <option value="5">5</option>
-                    <option value="6">6</option>
-                    <option value="7">7</option>
-                    <option value="8" selected>8</option>
-                </select>
-            </div>
-            <div class="cfg-row">
-                <label>Чётность</label>
-                <select id="uart-par">
-                    <option value="0" selected>None</option>
-                    <option value="1">Odd</option>
-                    <option value="2">Even</option>
-                </select>
-            </div>
-            <div class="cfg-row">
-                <label>Стоп-биты</label>
-                <select id="uart-sb">
-                    <option value="1" selected>1</option>
-                    <option value="2">2</option>
-                </select>
-            </div>
-            <button class="btn" onclick="sendUartConfig()">Записать</button>
-        </div>
-
-        <!-- Reset -->
-        <div class="config-card">
-            <h3>Сброс (инстр. 1301)</h3>
-            <div class="btn-row">
-                <button class="btn" onclick="sendReset(1)">Max/Min</button>
-                <button class="btn" onclick="sendReset(2)">Demand max</button>
-            </div>
-            <div class="btn-row">
-                <button class="btn danger" onclick="sendReset(4)">Сброс энергии</button>
-                <button class="btn danger" onclick="sendReset(5)">Сброс всего</button>
-            </div>
-        </div>
-
-    </div>
-
-    <div class="write-timing">
-        <div class="wt-field">
-            <span class="wt-label">Отправлено</span>
-            <span class="wt-val" id="wt-sent">—</span>
-        </div>
-        <div class="wt-field">
-            <span class="wt-label">Получено</span>
-            <span class="wt-val" id="wt-recv">—</span>
-        </div>
-        <div class="wt-field">
-            <span class="wt-label">RTT записи</span>
-            <span class="wt-val wt-rtt" id="wt-rtt">— мс</span>
-        </div>
-    </div>
-
-    <script>
-    // ── Register definitions ──────────────────────────────────────────────────
-    // All measurement registers are float32 (2 consecutive uint16 words, big-endian)
-    const MEAS = [
-        { section: "Токи" },
-        { addr: 1000, name: "Ток фазы A",               unit: "A"    },
-        { addr: 1002, name: "Ток фазы B",               unit: "A"    },
-        { addr: 1004, name: "Ток фазы C",               unit: "A"    },
-        { addr: 1006, name: "Ток средний",               unit: "A"    },
-        { addr: 1008, name: "Ток нейтрали",              unit: "A"    },
-
-        { section: "Фазные напряжения" },
-        { addr: 1010, name: "Напряжение Ua",             unit: "В"    },
-        { addr: 1012, name: "Напряжение Ub",             unit: "В"    },
-        { addr: 1014, name: "Напряжение Uc",             unit: "В"    },
-        { addr: 1016, name: "Напряжение среднее",        unit: "В"    },
-        { addr: 1018, name: "Напряж. нул. последоват.",  unit: "В"    },
-
-        { section: "Линейные напряжения" },
-        { addr: 1020, name: "Напряжение Uab",            unit: "В"    },
-        { addr: 1022, name: "Напряжение Ubc",            unit: "В"    },
-        { addr: 1024, name: "Напряжение Uca",            unit: "В"    },
-        { addr: 1026, name: "Линейное среднее",          unit: "В"    },
-
-        { section: "Активная мощность" },
-        { addr: 1028, name: "Активная мощность A",       unit: "кВт"  },
-        { addr: 1030, name: "Активная мощность B",       unit: "кВт"  },
-        { addr: 1032, name: "Активная мощность C",       unit: "кВт"  },
-        { addr: 1034, name: "Активная мощность Σ",       unit: "кВт"  },
-
-        { section: "Реактивная мощность" },
-        { addr: 1036, name: "Реактивная мощность A",     unit: "кВАр" },
-        { addr: 1038, name: "Реактивная мощность B",     unit: "кВАр" },
-        { addr: 1040, name: "Реактивная мощность C",     unit: "кВАр" },
-        { addr: 1042, name: "Реактивная мощность Σ",     unit: "кВАр" },
-
-        { section: "Полная мощность" },
-        { addr: 1044, name: "Полная мощность A",         unit: "кВА"  },
-        { addr: 1046, name: "Полная мощность B",         unit: "кВА"  },
-        { addr: 1048, name: "Полная мощность C",         unit: "кВА"  },
-        { addr: 1050, name: "Полная мощность Σ",         unit: "кВА"  },
-
-        { section: "Коэффициент мощности" },
-        { addr: 1052, name: "КМ фазы A",                 unit: ""     },
-        { addr: 1054, name: "КМ фазы B",                 unit: ""     },
-        { addr: 1056, name: "КМ фазы C",                 unit: ""     },
-        { addr: 1058, name: "КМ Σ",                      unit: ""     },
-        { addr: 1060, name: "КМ осн. гарм. A",           unit: ""     },
-        { addr: 1062, name: "КМ осн. гарм. B",           unit: ""     },
-        { addr: 1064, name: "КМ осн. гарм. C",           unit: ""     },
-        { addr: 1066, name: "КМ осн. гарм. Σ",           unit: ""     },
-
-        { section: "Частота" },
-        { addr: 1068, name: "Частота",                   unit: "Гц"   },
-    ];
-
-    // Single batch covers all measurements: regs 1000–1069 (70 regs)
-    const BATCH_START = 1000;
-    const BATCH_COUNT = 70;
-
-    // ── State ─────────────────────────────────────────────────────────────────
-    let ws = null;
-    let pollTimer = null;
-    let sidCounter = 1;
-    let _pollSentAt = 0;
-
-    function getFid()    { return document.getElementById('uart-sel').value; }
-    function getMbAddr() { return parseInt(document.getElementById('mb-addr').value) || 1; }
-    function nextSid()   { return sidCounter++ & 0xffff; }
-
-    // ── Build measurements table ──────────────────────────────────────────────
-    const tbody = document.getElementById('meas-body');
-    MEAS.forEach(m => {
-        const tr = document.createElement('tr');
-        if (m.section) {
-            tr.className = 'section-row';
-            tr.innerHTML = `<td colspan="4">${m.section}</td>`;
-        } else {
-            tr.innerHTML = `
-                <td class="col-addr">${m.addr}–${m.addr+1}</td>
-                <td>${m.name}</td>
-                <td><span class="col-val" id="val-${m.addr}">—</span><span class="col-unit">${m.unit}</span></td>
-                <td class="col-desc" id="raw-${m.addr}"></td>
-            `;
-        }
-        tbody.appendChild(tr);
-    });
-
-    // ── Float32 decoder ───────────────────────────────────────────────────────
-    function f32(hiWord, loWord) {
-        const buf  = new ArrayBuffer(4);
-        const view = new DataView(buf);
-        view.setUint16(0, hiWord, false);   // big-endian word order (ABCD)
-        view.setUint16(2, loWord, false);
-        return view.getFloat32(0, false);
-    }
-
-    // ── Render helper ─────────────────────────────────────────────────────────
-    function renderVal(addr, value) {
-        const el = document.getElementById(`val-${addr}`);
-        if (!el) return;
-        el.textContent = isFinite(value) ? value.toFixed(3) : '—';
-        el.classList.remove('flash');
-        void el.offsetWidth;
-        el.classList.add('flash');
-    }
-
-    // ── WebSocket ─────────────────────────────────────────────────────────────
-    const WS_PORT = (window.location.port === '8080') ? '8081' : 81; // под QEMU WS проброшен на 8081
-    function connect() {
-        ws = new WebSocket(`ws://${window.location.hostname}:${WS_PORT}/api`);
-        ws.onopen    = onOpen;
-        ws.onclose   = onClose;
-        ws.onerror   = () => {};
-        ws.onmessage = onMsg;
-    }
-
-    let _infoRequested = false;
-    let _writeSentAt   = 0;
-
-    function onOpen() {
-        setStatus(true);
-        _infoRequested = false;
-        startPoll();  // measurements first — info is requested after first response
-    }
-
-    function onClose() {
-        setStatus(false);
-        stopPoll();
-        setTimeout(connect, 2000);
-    }
-
-    function onMsg(evt) {
-        let obj;
-        try { obj = JSON.parse(evt.data); } catch { return; }
-        if (obj.FID !== getFid()) return;
-        const arg = obj.ARG;
-        if (_writeSentAt > 0 && arg && parseInt(arg.STA, 16) === 0x00000003) {
-            _writeSentAt = 0;
-            document.getElementById('wt-recv').textContent = fmtTime(new Date());
-            const el = document.getElementById('wt-rtt');
-            el.textContent = 'BUSY';
-            el.className = 'wt-val wt-err';
-            return;
-        }
-        handleResp(arg);
-    }
-
-    function reconnect() {
-        if (ws) { ws.onclose = null; ws.close(); }
-        stopPoll(); setStatus(false);
-        connect();
-    }
-
-    function setStatus(ok) {
-        const el = document.getElementById('ws-status');
-        el.className = 'badge ' + (ok ? 'ok' : 'err');
-        el.textContent = ok ? 'Подключено' : 'Нет соединения';
-    }
-
-    function send(arg) {
-        if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-        ws.send(JSON.stringify({ FID: getFid(), SID: nextSid(), ARG: arg }));
-        return true;
-    }
-
-    // ── Polling ───────────────────────────────────────────────────────────────
-    const AWT = 150;  // ms — virtual device responds in ~10ms at 115200 baud
-
-    function poll() {
-        _pollSentAt = performance.now();
-        send({ FN: 3, ADR: getMbAddr(), RA: BATCH_START, RVC: BATCH_COUNT, AWT });
-        document.getElementById('poll-time').textContent = new Date().toLocaleTimeString();
-    }
-
-    function startPoll() { poll(); pollTimer = setInterval(poll, 500); }
-    function stopPoll()  { clearInterval(pollTimer); pollTimer = null; }
-
-    function readDeviceInfo() {
-        send({ FN: 3, ADR: getMbAddr(), RA: 60, RVC: 24, AWT });
-    }
-
-    // ── Response handler ──────────────────────────────────────────────────────
-    function handleResp(arg) {
-        if (!arg) return;
-        const start = arg.RA;
-
-        const isWriteResp = start === 300
-            || (_writeSentAt > 0 && arg.ERR && start !== BATCH_START && start !== 60);
-
-        if (isWriteResp && _writeSentAt > 0) {
-            const rtt = (performance.now() - _writeSentAt).toFixed(1);
-            _writeSentAt = 0;
-            document.getElementById('wt-recv').textContent = fmtTime(new Date());
-            const el = document.getElementById('wt-rtt');
-            if (arg.ERR) {
-                const cv = arg.CV ? ' CV:0x' + arg.CV.toString(16).toUpperCase() : '';
-                el.textContent = 'ERR: ' + arg.ERR + cv;
-                el.className = 'wt-val wt-err';
-            } else {
-                el.textContent = rtt + ' мс';
-                el.className = 'wt-val wt-rtt';
-            }
-        }
-
-        if (arg.ERR || !Array.isArray(arg.RD)) return;
-        const rd = arg.RD;
-
-        if (start === BATCH_START) {
-            if (_pollSentAt > 0) {
-                document.getElementById('rtt-val').textContent =
-                    (performance.now() - _pollSentAt).toFixed(1);
-                _pollSentAt = 0;
-            }
-            // Measurements batch
-            MEAS.forEach(m => {
-                if (m.section) return;
-                const offset = m.addr - BATCH_START;
-                if (offset + 1 < rd.length) {
-                    renderVal(m.addr, f32(rd[offset], rd[offset + 1]));
-                }
-            });
-            if (!_infoRequested) {
-                _infoRequested = true;
-                readDeviceInfo();
-            }
-        } else if (start === 60) {
-            // Device info
-            parseDeviceInfo(rd);
-        }
-    }
-
-    function parseDeviceInfo(rd) {
-        // regs 60–69: model string (UTF-8, 10 regs = 20 bytes)
-        const modelBytes = [];
-        for (let i = 0; i < 10 && i < rd.length; i++) {
-            const hi = (rd[i] >> 8) & 0xff;
-            const lo = rd[i] & 0xff;
-            if (hi) modelBytes.push(hi);
-            if (lo) modelBytes.push(lo);
-        }
-        const model = new TextDecoder().decode(new Uint8Array(modelBytes)).replace(/\0/g, '').trim();
-        document.getElementById('dev-model').textContent = model || '—';
-
-        // regs 70–71: serial (uint32)
-        if (rd.length > 11) {
-            const serial = ((rd[10] << 16) | rd[11]) >>> 0;
-            document.getElementById('dev-serial').textContent = serial;
-        }
-
-        // reg 72: firmware version (hi.lo)
-        if (rd.length > 12) {
-            const fw = rd[12];
-            document.getElementById('dev-fw').textContent =
-                `${(fw >> 8) & 0xff}.${fw & 0xff}`;
-        }
-
-        // regs 75–78: datetime
-        if (rd.length > 18) {
-            const year  = rd[15];
-            const month = (rd[16] >> 8) & 0xff;
-            const day   =  rd[16] & 0xff;
-            const hour  = (rd[17] >> 8) & 0xff;
-            const min   =  rd[17] & 0xff;
-            const sec   =  rd[18] & 0xff;
-            document.getElementById('dev-time').textContent =
-                `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')} ` +
-                `${String(hour).padStart(2,'0')}:${String(min).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
-        }
-    }
-
-    function fmtTime(d) {
-        return d.toLocaleTimeString('ru', { hour12: false }) +
-               '.' + String(d.getMilliseconds()).padStart(3, '0');
-    }
-
-    // ── Config writes via FC16 instruction system ─────────────────────────────
-    function sendInstr(code, params) {
-        _writeSentAt = performance.now();
-        document.getElementById('wt-sent').textContent = fmtTime(new Date());
-        document.getElementById('wt-recv').textContent = '—';
-        const el = document.getElementById('wt-rtt');
-        el.textContent = '— мс';
-        el.className = 'wt-val wt-rtt';
-        const regs = [code, ...params];
-        send({ FN: 16, ADR: getMbAddr(), RA: 300, RVC: regs.length, RD: regs, AWT: 2000 });
-    }
-
-    function sendSysParams() {
-        const wiring = parseInt(document.getElementById('cfg-wiring').value);
-        const freq   = parseInt(document.getElementById('cfg-freq').value);
-        const vnom   = parseInt(document.getElementById('cfg-vnom').value) || 220;
-        // Instr 1001: wiring, freq, nom_V, VT_hi=1, VT_lo=0, CT_hi=1, CT_lo=0
-        sendInstr(1001, [wiring, freq, vnom, 1, 0, 1, 0]);
-    }
-
-    function sendCommParams() {
-        const addr   = parseInt(document.getElementById('cfg-addr').value)  || 1;
-        const baud   = parseInt(document.getElementById('cfg-baud').value);
-        const parity = parseInt(document.getElementById('cfg-parity').value);
-        const stop   = parseInt(document.getElementById('cfg-stop').value);
-        // Instr 1210: address, baud_index, parity, stop_bits
-        sendInstr(1210, [addr, baud, parity, stop]);
-    }
-
-    function sendReset(type) {
-        if (!confirm(`Подтвердите сброс (тип ${type})`)) return;
-        sendInstr(1301, [type]);
-    }
-
-    function sendUartConfig() {
-        const modbusReqFid = getFid();
-        // имя запроса к прибору → имя настройки того же порта
-        const cnfFid = (modbusReqFid === 'uart1.modbus') ? 'uart1.config' : 'uart2.config';
-        const arg = {
-            BR:  parseInt(document.getElementById('uart-baud').value),
-            WL:  parseInt(document.getElementById('uart-wl').value),
-            PAR: parseInt(document.getElementById('uart-par').value),
-            SB:  parseInt(document.getElementById('uart-sb').value),
+    /* sys.files по WebSocket: вызов ждёт ответ со своим SID. Сокет закрылся или
+     * не открылся вовремя — все ждущие вызовы получают отказ сразу, а не по
+     * таймауту ответа. → {files(path), close()} */
+    function gatewayFiles(url) {
+        const ws = new WebSocket(url);
+        const waiting = new Map();      /* SID → {resolve, reject} */
+        let sid = 0, broken = null;
+        const fail = (why) => {
+            broken = broken || new Error(why);
+            for (const call of waiting.values()) call.reject(broken);
+            waiting.clear();
         };
-        if (!ws || ws.readyState !== WebSocket.OPEN) { alert('Нет соединения'); return; }
-        ws.send(JSON.stringify({ FID: cnfFid, SID: nextSid(), ARG: arg }));
+        const opened = new Promise((resolve, reject) => {
+            const timer = setTimeout(() => { fail('шлюз не отвечает'); reject(broken); ws.close(); },
+                                     OPEN_TIMEOUT_MS);
+            ws.onopen = () => { clearTimeout(timer); resolve(); };
+            ws.onclose = (ev) => {
+                clearTimeout(timer);
+                fail(`связь со шлюзом закрыта (код ${ev.code})`);
+                reject(broken);
+            };
+        });
+        ws.onmessage = (ev) => {
+            let msg;
+            try { msg = JSON.parse(ev.data); } catch (e) { return; }
+            const id = msg ? parseInt(msg.SID, 16) : NaN;
+            const call = waiting.get(id);
+            if (!call) return;
+            waiting.delete(id);
+            call.resolve(msg);
+        };
+        async function files(path) {
+            await opened;
+            if (broken) throw broken;
+            const id = ++sid;
+            const msg = await new Promise((resolve, reject) => {
+                waiting.set(id, { resolve, reject });
+                setTimeout(() => { if (waiting.delete(id)) reject(new Error('шлюз не ответил')); },
+                           REPLY_TIMEOUT_MS);
+                ws.send(JSON.stringify({ FID: 'sys.files', SID: id, ARG: { PATH: path } }));
+            });
+            const arg = (msg.ARG && typeof msg.ARG === 'object') ? msg.ARG : {};
+            if (!Array.isArray(arg.FILES) || (arg.STA !== undefined && arg.STA !== '0x00000000')) {
+                const why = [arg.ERR, arg.STA, msg.STA].find(v => typeof v === 'string' && v) || 'нет списка';
+                throw new Error(`отказ шлюза: ${why}`);
+            }
+            return arg.FILES;
+        }
+        return { files, close: () => ws.close() };
     }
 
-    connect();
-    </script>
+    /* Без no-store: прибор отдаёт ETag, и неизменённая страница приходит
+     * ответом 304, а не целиком — главная скачивает каждую страницу ради <title>. */
+    async function httpText(url) {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`${url}: ${res.status}`);
+        return res.text();
+    }
+
+    function render({ pages, config, error }) {
+        const list = config ? [...pages, config] : pages;
+        const box = document.getElementById('pages');
+        for (const p of list) {
+            const a = document.createElement('a');
+            a.className = 'page';
+            a.href = p.path + location.search;      /* ?gw= — тот же шлюз и на открытой странице */
+            const b = document.createElement('b');
+            b.textContent = p.title;
+            const span = document.createElement('span');
+            span.textContent = p.path;
+            a.append(b, span);
+            box.append(a);
+        }
+        const state = document.getElementById('state');
+        if (error) {
+            state.textContent = `список страниц не получен: ${error}`;
+            state.className = 'err';
+        } else {
+            state.textContent = list.length ? `страниц: ${list.length}` : 'страниц нет';
+        }
+    }
+
+    /* Сокет закрываем, как только список собран: открытая вкладка главной
+     * не должна держать слот WebSocket прибора. */
+    const gateway = gatewayFiles(gatewayUrl(location));
+    Home.collect({
+        files: gateway.files,
+        text: httpText,
+        exists: async (url) => (await fetch(url)).ok,
+    }).then((found) => { gateway.close(); render(found); });
+</script>
 </body>
 </html>
