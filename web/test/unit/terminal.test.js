@@ -34,6 +34,14 @@ test('format: 8N1, 7E2, 1.5 стоп-бита, режимы', () => {
     assert.equal(UartSettings.format({ BR: 1200, WL: 8, PAR: 9, SB: 1, MODE: 9 }), '1200 бод, 8?1, дуплекс');
 });
 
+test('format: значения не тех типов — «?», а не «[object Object]» или «undefined»', () => {
+    assert.equal(UartSettings.format({ BR: 115200, WL: 1, PAR: 2, SB: {}, MODE: 2 }),
+                 '115200 бод, 8E?, однопроводный');
+    assert.equal(UartSettings.format({ BR: [9600], WL: 1, PAR: 0, SB: '1', MODE: 0 }),
+                 '? бод, 8N?, дуплекс');
+    assert.equal(UartSettings.format({}), '? бод, 7??, дуплекс');
+});
+
 // ── RxFrame ──────────────────────────────────────────────────────────────────
 
 test('RX: разделители # и ~ выбрасываются, пустые куски — тоже', () => {

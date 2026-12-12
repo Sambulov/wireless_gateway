@@ -27,10 +27,11 @@ const UartSettings = (() => {
     function format(cfg) {
         const bits = is8(cfg.WL) ? 8 : 7;
         const par = ['N', 'O', 'E'][cfg.PAR] || '?';
-        const stop = (cfg.SB === 3) ? '1.5' : String(cfg.SB);
+        const stop = (cfg.SB === 3) ? '1.5' : Number.isInteger(cfg.SB) ? String(cfg.SB) : '?';
         /* Режимы: 0 — дуплекс, 1 — полудуплекс, 2 — однопроводный. */
         const mode = ['дуплекс', 'полудуплекс', 'однопроводный'][cfg.MODE] || 'дуплекс';
-        return `${cfg.BR} бод, ${bits}${par}${stop}, ${mode}`;
+        const br = Number.isInteger(cfg.BR) ? cfg.BR : '?';
+        return `${br} бод, ${bits}${par}${stop}, ${mode}`;
     }
 
     return { asDevice, asUi, same, format };
