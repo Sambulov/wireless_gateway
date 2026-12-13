@@ -32,7 +32,8 @@ class TxQueue {
     ack(written) {
         if (!this.pending) return 'ignored';
         const sent = this.pending;
-        const n = Number(written) || 0;
+        /* Только целое ≥ 0: остальное — «не принял», порция уйдёт снова. */
+        const n = (Number.isInteger(written) && written > 0) ? written : 0;
         this.pending = null;
         if (n <= 0) return 'retry';
         this.queue.splice(0, Math.min(n, sent.length));

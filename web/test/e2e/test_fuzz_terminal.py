@@ -102,6 +102,22 @@ async def test_terminal_split_utf8_shown_whole(page, gw, seed):
     await page.wait_for_function(SCREEN_HAS, arg=text, timeout=5000)
 
 
+def js_int(v):
+    """Number.isInteger в JS после JSON: 9600.0 — целое, true — нет."""
+    if isinstance(v, bool):
+        return False
+    return isinstance(v, int) or (isinstance(v, float) and v.is_integer())
+
+
+def valid_for_terminal(cfg):
+    """Как UartSettings.valid: иначе кадр — не настройки порта."""
+    one_of = lambda k, n: js_int(cfg.get(k)) and 0 <= cfg[k] < n
+    return (js_int(cfg.get("BR")) and cfg["BR"] > 0
+            and js_int(cfg.get("WL")) and cfg["WL"] in (0, 1, 7, 8)
+            and one_of("PAR", 3) and js_int(cfg.get("SB")) and cfg["SB"] in (1, 2, 3)
+            and one_of("MODE", 3))
+
+
 def same_for_terminal(a, b):
     """Как UartSettings.same: строгое === по ключам (true не равно 1)."""
     key = lambda cfg, k: (type(cfg[k]), cfg[k]) if k in cfg else None
@@ -111,8 +127,8 @@ def same_for_terminal(a, b):
 @pytest.mark.parametrize("seed", SEEDS)
 async def test_terminal_config_frames_fuzz(page, gw, seed):
     """Кадр настроек после окна применения: те же настройки, что уже приняты, —
-    сеанс живёт; другие — сеанс закрыт с сообщением. Кадр без BR страница не
-    считает настройками."""
+    сеанс живёт; другие — сеанс закрыт с сообщением. Кадр без BR или с полем
+    не того типа / вне набора страница не считает настройками — сеанс живёт."""
     fz = await connected_terminal(page, gw, seed, clock=True)
     await page.clock.fast_forward(APPLY_WINDOW_MS + 500)
     gen = Fuzz(seed)
@@ -121,7 +137,8 @@ async def test_terminal_config_frames_fuzz(page, gw, seed):
         cfg = dict(accepted) if accepted and gen.random() < 0.3 else gen.config_arg()
         await gw.push(CONFIG, cfg)
         await page.wait_for_timeout(50)
-        if "BR" not in cfg:
+        if "BR" not in cfg or not valid_for_terminal(cfg):
+            assert await on_line(page), f"сеанс закрыт кадром не-настроек {cfg}"
             continue
         expect_stay = accepted is not None and same_for_terminal(accepted, cfg)
         if expect_stay or accepted is None:
