@@ -260,7 +260,9 @@ function decodeBcd(raw, nibbles) {
     for (const n of nibbles) {
         shift -= n * 4;
         const part = (raw >> shift) & ((1 << (n * 4)) - 1);
-        text += (text ? '.' : '') + part.toString(16).padStart(n, '0');
+        const digits = part.toString(16).padStart(n, '0');
+        if (/[a-f]/.test(digits)) return '?';     /* тетрада больше 9 — не BCD */
+        text += (text ? '.' : '') + digits;
     }
     return text;
 }
@@ -438,6 +440,20 @@ function setWs(ok) {
 const STA_OK = '0x00000000';
 function failed(res) {
     return !res || !!res.ERR || (res.STA !== undefined && res.STA !== STA_OK);
+}
+
+/* Почему вызов не удался — для сообщения. ERR с CV — исключение Modbus от
+ * прибора (send_mb_frame); ERR без CV — отказ шлюза (send_mb_error, MB_ERR_*). */
+const MB_ERR_TEXT = { 1: 'нет памяти', 2: 'неверный запрос', 3: 'порт не запущен',
+                      4: 'прибор не ответил', 5: 'порт занят' };
+function whyFailed(res) {
+    if (!res) return 'нет ответа';
+    const show = v => (typeof v === 'number' || typeof v === 'string') ? String(v) : '?';
+    if (res.ERR) {
+        if (res.CV !== undefined) return `код ${show(res.CV)} (${show(res.ERR)})`;
+        return `${MB_ERR_TEXT[res.ERR] || 'ошибка шлюза'} (ERR ${show(res.ERR)})`;
+    }
+    return `шлюз отказал (${show(res.STA)})`;
 }
 
 function wsSend(fid, arg, timeout = 4000) {
@@ -905,6 +921,14 @@ function toWord(v) {
 
 const badWords = words => words.some(w => w === null);
 
+/* Декодировать, если значению можно верить: слова — слова, число — конечное.
+ * null — показать «?» (NaN/±∞ из f32/f64 не проходят и в перечисления, и в границы). */
+function decodeSafe(reg, words) {
+    if (!words || badWords(words)) return null;
+    const d = decodeRegister(map, reg, words);
+    return (d.raw !== null && !Number.isFinite(d.raw)) ? null : d;
+}
+
 function msg(id, text, cls) {
     const el = $(id);
     el.textContent = text;
@@ -999,8 +1023,8 @@ function updateValues() {
         refs.val.className = 'val' + (stale ? ' stale' : '');
         paintValue(refs.val, reg, words);
         /* Поле ввода не подменяем, пока с ним работают */
-        if (refs.input && document.activeElement !== refs.input && words && !badWords(words)) {
-            const dec = decodeRegister(map, reg, words);
+        const dec = (refs.input && document.activeElement !== refs.input) ? decodeSafe(reg, words) : null;
+        if (dec) {
             if (dec.raw !== null && !refs.input.dataset.touched) {
                 refs.input.value = refs.input.tagName === 'SELECT'
                     ? dec.raw : +toEng(reg, dec.raw).toFixed(4);
@@ -1029,8 +1053,8 @@ function valueText(reg, words) {
                 : (reg.value && reg.value.min !== undefined ? reg.value.min : null);
         return d !== null ? `≈ ${d}` : '—';
     }
-    if (badWords(words)) return '?';
-    const dec = decodeRegister(map, reg, words);
+    const dec = decodeSafe(reg, words);
+    if (!dec) return '?';
     if (dec.bits) return dec.bits.map(b => b.text).join('; ');
     if (dec.raw === null) return dec.text;
     const en = reg.enum ? resolveEnum(map, reg.enum)
@@ -1049,8 +1073,8 @@ function refreshAlarms() {
         const reg = regIndex.get(a.addr);
         const words = state.get(a.addr);
         if (!el || !words || !reg) continue;
-        if (badWords(words)) { el.textContent = '?'; el.className = ''; continue; }
-        const dec = decodeRegister(map, reg, words);
+        const dec = decodeSafe(reg, words);
+        if (!dec) { el.textContent = '?'; el.className = ''; continue; }
         const en = resolveEnum(map, a.enum) || resolveEnum(map, reg.enum);
         const hit = (en && dec.raw !== null) ? en.find(e => e.v === dec.raw) : null;
         el.textContent = hit ? hit.t : (dec.raw !== null ? String(dec.raw) : dec.text);
@@ -1063,9 +1087,8 @@ function limitsOf(reg) {
     const resolve = ref => {
         if (!ref || ref.addr === undefined) return undefined;
         const src = regIndex.get(ref.addr), w = src && state.get(src.addr);
-        if (!w || badWords(w)) return undefined;
-        const d = decodeRegister(map, src, w);
-        return d.raw === null ? undefined : toEng(src, d.raw);
+        const d = decodeSafe(src, w);
+        return (!d || d.raw === null) ? undefined : toEng(src, d.raw);
     };
     return {
         min: v.min !== undefined ? v.min : resolve(v.min_from),
@@ -1091,7 +1114,7 @@ function writeCell(reg) {
     const en = reg.enum ? resolveEnum(map, reg.enum)
              : reg.enum_from ? resolveEnum(map, (regIndex.get(reg.enum_from.addr) || {}).enum) : null;
     const words = state.get(reg.addr);
-    const dec = (words && !badWords(words)) ? decodeRegister(map, reg, words) : null;
+    const dec = decodeSafe(reg, words);
 
     let input;
     if (en) {
@@ -1144,23 +1167,22 @@ async function writeRegister(reg, value) {
     if (words.length > 1) arg.RD = words;
     const res = await wsSend(fid, arg, 3000);
     if (failed(res)) {
-        const why = !res ? 'нет ответа' : res.ERR ? `код ${res.CV} (${res.ERR})` : `шлюз отказал (${res.STA})`;
-        msg('conn-msg', `Ошибка записи ${reg.addr}: ${why}`, 'err');
+        msg('conn-msg', `Ошибка записи ${reg.addr}: ${whyFailed(res)}`, 'err');
         return;
     }
     msg('conn-msg', `Регистр ${reg.addr} записан: ${value}${reg.value && reg.value.unit ? ' ' + reg.value.unit : ''}`, 'ok');
     /* Перечитываем именно этот регистр: обычный такт читает только
-     * изменяемые, и уставка без этого осталась бы со старым значением. */
-    state.delete(reg.addr);
-    const back = await wsSend(fid, { AWT: 600, FN: 3, ADR: adr, RA: reg.addr, RVC: typeWords(reg) });
-    if (!failed(back) && Array.isArray(back.RD) && back.RD.length >= typeWords(reg)) {
-        state.set(reg.addr, back.RD.slice(0, typeWords(reg)).map(toWord));
-        stateTs.set(reg.addr, Date.now());
-    }
+     * изменяемые, и уставка без этого осталась бы со старым значением.
+     * Не перечитался — «?»: старое значение уже не верно, а «≈ min» — догадка. */
+    const n = typeWords(reg);
+    const back = await wsSend(fid, { AWT: 600, FN: 3, ADR: adr, RA: reg.addr, RVC: n });
+    const ok = !failed(back) && Array.isArray(back.RD) && back.RD.length >= n;
+    state.set(reg.addr, ok ? back.RD.slice(0, n).map(toWord) : new Array(n).fill(null));
+    stateTs.set(reg.addr, Date.now());
     updateValues();
-    const after = state.get(reg.addr);
-    if (after) msg('conn-msg', `Регистр ${reg.addr} записан и перечитан: `
-        + valueText(reg, after), 'ok');
+    if (ok) msg('conn-msg', `Регистр ${reg.addr} записан и перечитан: `
+        + valueText(reg, state.get(reg.addr)), 'ok');
+    else msg('conn-msg', `Регистр ${reg.addr} записан, но не перечитан: ${whyFailed(back)}`, 'warn');
 }
 
 function renderAlarms() {
@@ -1210,8 +1232,7 @@ async function runCommand(cmd) {
         if (words.length > 1) arg.RD = words.map(x => x & 0xffff);
         const res = await wsSend(fid, arg, 3000);
         if (failed(res)) {
-            const why = !res ? 'нет ответа' : res.ERR ? `код ${res.CV ?? res.ERR}` : `шлюз отказал (${res.STA})`;
-            msg('cmd-msg', `Шаг не выполнен (адрес ${w.addr}), ${why}`, 'err');
+            msg('cmd-msg', `Шаг не выполнен (адрес ${w.addr}), ${whyFailed(res)}`, 'err');
             return;
         }
         if (step.delay_ms) await new Promise(r => setTimeout(r, step.delay_ms));

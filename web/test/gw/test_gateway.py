@@ -144,6 +144,20 @@ async def test_static_with_index_and_no_escape(gw):
     assert gw.url("terminal/").endswith("/terminal/?gw=ws%3A%2F%2F127.0.0.1%3A" + str(gw.port) + "%2Fapi")
 
 
+async def test_files_overlay_served_over_root_without_cache(gw):
+    gw.files["regmaps/t.jsonc"] = '{"format": "modbus-regmap/1.0"} // карта'
+    gw.files["index.html"] = "подмена"
+    base = f"http://{gw.host}:{gw.port}"
+    async with aiohttp.ClientSession() as s:
+        async with s.get(f"{base}/regmaps/t.jsonc") as r:
+            assert r.status == 200 and r.headers["Cache-Control"] == "no-store"
+            assert await r.text() == gw.files["regmaps/t.jsonc"]
+        async with s.get(f"{base}/index.html") as r:
+            assert await r.text() == "подмена"                  # поверх файла из root
+        async with s.get(f"{base}/regmaps/other.jsonc") as r:
+            assert r.status == 404
+
+
 # ── фаззинг ──────────────────────────────────────────────────────────────────
 
 UART_REQUESTS = [

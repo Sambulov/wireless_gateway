@@ -8,11 +8,16 @@
 
     regs = ModbusRegs(gw, {10: 1234})
     regs.error = 2          # следующие ответы — исключение Modbus с этим кодом
-    regs.silent = True      # не отвечать вовсе
+    regs.answer = {"ERR": 4}            # ответ как есть: отказ шлюза (send_mb_error;
+                                        # 4 — прибор не ответил, так прошивка сообщает о молчании)
+    regs.read_answer = {"ERR": 5}       # то же, только на чтение (FN 3)
+    regs.status = protocol.STA_NO_HANDLER   # отказ ядра: STA вместо ARG
+    regs.silent = True      # не отвечать вовсе (молчит сам шлюз)
     regs.shape = fn         # ответ на чтение — через fn(out) → out (RD не массив…)
 """
 import pathlib
 
+from gw import protocol
 from gw.files import SYS_OK
 
 MAP_NAME = "test_device.jsonc"
@@ -24,6 +29,7 @@ class ModbusRegs:
         self.regs = dict(regs or {})
         self.requests, self.reads, self.writes, self.configs = [], [], [], []
         self.error = None
+        self.answer = self.read_answer = self.status = None
         self.silent = False
         self.shape = None
         gw.route(f"uart{port}.modbus", self._modbus)
@@ -38,7 +44,15 @@ class ModbusRegs:
         self.requests.append(a)
         if self.silent:
             return
+        if self.status is not None:
+            await req.status(self.status)
+            return
         fn, ra, rvc = a.get("FN"), a.get("RA", 0), a.get("RVC", 0)
+        if self.answer is not None or (fn == 3 and self.read_answer is not None):
+            if fn == 3:
+                self.reads.append((ra, rvc))
+            await req.respond(self.answer if self.answer is not None else self.read_answer)
+            return
         out = {"ADR": a.get("ADR"), "FN": fn, "CV": 0, "RA": ra, "RC": 0, "ERR": 0, "RD": []}
         if self.error is not None:
             await req.respond({**out, "ERR": 1, "CV": self.error})
@@ -60,17 +74,18 @@ class ModbusRegs:
         await req.respond(out)
 
 
-def map_listing(sta=SYS_OK, files=None):
+def map_listing(sta=SYS_OK, files=None, **extra):
     """Ответ sys.files на /regmaps как у прошивки: STA в каждом ответе."""
     if files is None:
         files = [{"NAME": MAP_NAME, "SIZE": len(MAP_TEXT.encode()), "DIR": False}]
-    return {"STA": sta, "TOTAL": 2_162_688, "USED": 0, "PATH": "/regmaps", "PARENT": "/", "FILES": files}
+    return {"STA": sta, "TOTAL": 2_162_688, "USED": 0, "PATH": "/regmaps", "PARENT": "/",
+            "FILES": files, **extra}
 
 
-def serve_map(gw, sta=SYS_OK):
-    """Карта теста в /regmaps и ответ на sys.files с ней."""
+def serve_map(gw, sta=SYS_OK, **extra):
+    """Карта теста в /regmaps и ответ на sys.files с ней (extra — лишние поля ответа)."""
     gw.files[f"regmaps/{MAP_NAME}"] = MAP_TEXT
 
     async def files(gw_, req):
-        await req.respond(map_listing(sta))
+        await req.respond(map_listing(sta, **extra))
     gw.route("sys.files", files)

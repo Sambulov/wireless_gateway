@@ -7,7 +7,8 @@
 """
 import pytest
 
-from gw.files import SYS_BAD_ARG
+from gw import protocol
+from gw.files import SYS_BAD_ARG, SYS_OK
 from gw.fuzz import FuzzGateway
 from modbus_regs import MAP_NAME, ModbusRegs, serve_map
 
@@ -63,6 +64,25 @@ async def test_map_list_refused_reported(page, gw):
     assert await page.text_content("#map-sel") == "— карты не найдены —"
 
 
+async def test_map_list_error_with_ok_status_reported(page, gw):
+    # так отвечает apih_files.c на несуществующий путь: ERR при STA успеха
+    ModbusRegs(gw)
+    serve_map(gw, sta=SYS_OK, ERR="PATH")
+    await page.goto(gw.url("modbus.html"))
+    await page.wait_for_function(MSG_IS, arg="Не удалось прочитать каталог /regmaps")
+
+
+async def test_uart_config_refused_by_core_reported(page, gw):
+    ModbusRegs(gw)
+    serve_map(gw)
+
+    async def refuse(gw_, req):
+        await req.status(protocol.STA_NO_HANDLER)
+    gw.route("uart2.config", refuse)
+    await page.goto(gw.url("modbus.html"))
+    await page.wait_for_function(MSG_IS, arg="Не удалось настроить UART шлюза")
+
+
 # ── подключение и опрос ──────────────────────────────────────────────────────
 
 async def test_connect_applies_map_link_defaults(page, gw):
@@ -86,9 +106,9 @@ async def test_group_tab_reads_its_registers(page, gw):
 F32_MAX = "3.4028234663852886e+38"     # toFixed от 1e21 и выше — экспонента
 # (класс, регистры {адрес: значение в RD}, адрес ячейки, текст)
 VALUE_CASES = [
-    # u16
-    ("граница", {10: 0}, 10, "0"),
+    # u16 (первым — не ноль: ячейка до опроса уже «0»)
     ("граница", {10: 65535}, 10, "65535"),
+    ("граница", {10: 0}, 10, "0"),
     ("за пределами", {10: 65536}, 10, "?"),
     ("за пределами", {10: -1}, 10, "?"),
     ("другой тип: hex-строка (по документации)", {10: "0x00ff"}, 10, "255"),
@@ -97,10 +117,17 @@ VALUE_CASES = [
     ("другой тип: null", {10: None}, 10, "?"),
     ("другой тип: true", {10: True}, 10, "?"),
     ("другой тип: дробное", {10: 1.5}, 10, "?"),
+    ("за пределами: hex-строка", {10: "0x10000"}, 10, "?"),
+    ("за пределами: строка «-1»", {10: "-1"}, 10, "?"),
+    ("другой тип: пустая строка", {10: ""}, 10, "?"),
+    ("другой тип: объект", {10: {}}, 10, "?"),
+    ("другой тип: массив", {10: [1]}, 10, "?"),
     ("внутри", {10: 1234}, 10, "1234"),
     # s16
     ("граница", {11: 0x8000}, 11, "-32768"),
     ("граница", {11: 0x7FFF}, 11, "32767"),
+    ("за пределами", {11: 65536}, 11, "?"),
+    ("другой тип", {11: "abc"}, 11, "?"),
     ("внутри", {11: 0xFFFE}, 11, "-2"),
     # u32 ABCD и CDAB
     ("граница", {12: 0, 13: 0}, 12, "0"),
@@ -113,20 +140,31 @@ VALUE_CASES = [
     ("за пределами: NaN", {16: 0x7FC0, 17: 0}, 16, "?"),
     ("за пределами: +∞", {16: 0x7F80, 17: 0}, 16, "?"),
     ("за пределами: −∞", {16: 0xFF80, 17: 0}, 16, "?"),
+    ("другой тип: одно из слов", {16: "x", 17: 0}, 16, "?"),
     ("внутри", {16: 0x3FC0, 17: 0}, 16, "1.50"),
     # масштаб и единица
     ("граница", {18: 0}, 18, "0.0 Гц"),
     ("граница", {18: 65535}, 18, "6553.5 Гц"),
+    ("за пределами", {18: 65536}, 18, "?"),
+    ("другой тип", {18: None}, 18, "?"),
     ("внутри", {18: 123}, 18, "12.3 Гц"),
     # перечисление
     ("граница", {19: 0}, 19, "стоп"),
     ("за пределами словаря", {19: 7}, 19, "7"),
+    ("другой тип", {19: "x"}, 19, "?"),
     ("внутри", {19: 1}, 19, "пуск"),
     # биты, BCD, строка
     ("граница", {23: 0}, 23, "Авария — нет; Ступень: 0"),
     ("внутри", {23: 0b011}, 23, "Авария — есть; Ступень: 1"),
     ("другой тип", {23: "x"}, 23, "?"),
+    ("граница", {24: 0x0000}, 24, "00.00"),
+    ("граница", {24: 0x9999}, 24, "99.99"),
+    ("за пределами: тетрада больше 9", {24: 0x00FA}, 24, "?"),
+    ("другой тип", {24: "x"}, 24, "?"),
     ("внутри", {24: 0x0102}, 24, "01.02"),
+    ("граница: все 4 байта", {25: 0x4142, 26: 0x4344}, 25, "ABCD"),
+    ("граница: пустая", {25: 0, 26: 0}, 25, ""),
+    ("другой тип", {25: "x", 26: 0}, 25, "?"),
     ("внутри", {25: 0x4142, 26: 0}, 25, "AB"),
 ]
 
@@ -142,9 +180,13 @@ async def test_values_by_class(page, gw):
 async def test_bad_word_in_alarm_shown_as_question_mark(page, gw):
     dev = await open_modbus(page, gw, {10: 3})
     await page.wait_for_function("document.getElementById('alarm_10').textContent === '3'")
-    dev.regs = {10: -5}
-    await refresh(page)
-    assert await page.text_content("#alarm_10") == "?"
+    for bad in (-5, "x"):                                  # за пределами, другой тип
+        dev.regs = {10: 3}
+        await refresh(page)
+        assert await page.text_content("#alarm_10") == "3"
+        dev.regs = {10: bad}
+        await refresh(page)
+        assert await page.text_content("#alarm_10") == "?", bad
 
 
 async def test_rd_not_array_or_short_keeps_page_alive(page, gw):
@@ -191,12 +233,12 @@ WRITE_CASES = [
 async def test_write_scaled_u16_by_class(page, gw):
     dev = await open_modbus(page, gw)
     for kind, value, words, shown in WRITE_CASES:
-        before = len(dev.writes)
+        before, reads_before = len(dev.writes), len(dev.reads)
         await page.evaluate("document.getElementById('conn-msg').textContent = ''")
         await write(page, 20, value)
         await page.wait_for_function(MSG_IS, arg="Регистр 20 записан и перечитан")   # после записи — перечитан
         assert dev.writes[before:] == [(20, words)], kind
-        assert dev.reads[-1] == (20, 1), kind                # перечитан именно он
+        assert (20, 1) in dev.reads[reads_before:], kind     # перечитан именно он
         assert await cell(page, 20) == shown, kind
 
 
@@ -209,12 +251,15 @@ async def test_write_not_a_number_refused(page, gw):
     assert dev.writes == []
 
 
-async def test_write_u32_uses_fn16(page, gw):
+async def test_write_u32_uses_fn16_and_rereads(page, gw):
     dev = await open_modbus(page, gw)
+    reads_before = len(dev.reads)
     await write(page, 21, 70000)
-    await page.wait_for_function(MSG_IS, arg="Регистр 21 записан")
+    await page.wait_for_function(MSG_IS, arg="Регистр 21 записан и перечитан")
     fn16 = [r for r in dev.requests if r["FN"] == 16][-1]
     assert (fn16["RA"], fn16["RVC"], fn16["RD"]) == (21, 2, [1, 4464])
+    assert (21, 2) in dev.reads[reads_before:]
+    assert await cell(page, 21) == "70000"
 
 
 async def test_write_enum_from_select(page, gw):
@@ -232,6 +277,37 @@ async def test_write_modbus_exception_reported(page, gw):
     await page.wait_for_function(MSG_IS, arg="Ошибка записи 20: код 2 (1)")
 
 
+@pytest.mark.parametrize("answer, why", [
+    ({"ERR": 4}, "прибор не ответил (ERR 4)"),              # так прошивка сообщает о молчании прибора
+    ({"ERR": 5}, "порт занят (ERR 5)"),
+    ({"ERR": 9}, "ошибка шлюза (ERR 9)"),
+    ({"ERR": {}}, "ошибка шлюза (ERR ?)"),
+])
+async def test_write_refused_by_gateway_reported(page, gw, answer, why):
+    dev = await open_modbus(page, gw)
+    dev.answer = answer
+    await write(page, 20, "1")
+    await page.wait_for_function(MSG_IS, arg=f"Ошибка записи 20: {why}")
+
+
+async def test_write_refused_by_core_status_reported(page, gw):
+    dev = await open_modbus(page, gw)
+    dev.status = protocol.STA_NO_HANDLER
+    await write(page, 20, "1")
+    await page.wait_for_function(MSG_IS, arg="Ошибка записи 20: шлюз отказал (0x8000000E)")
+
+
+async def test_failed_reread_shows_question_mark_not_guess(page, gw):
+    dev = await open_modbus(page, gw, {20: 100})
+    await refresh(page)
+    assert await cell(page, 20) == "10.0 Гц"
+    dev.read_answer = {"ERR": 5}
+    await write(page, 20, "25.5")
+    await page.wait_for_function(MSG_IS, arg="Регистр 20 записан, но не перечитан: порт занят (ERR 5)")
+    assert dev.writes[-1] == (20, [255])
+    assert await cell(page, 20) == "?"
+
+
 async def test_write_without_reply_reported(page, gw):
     dev = await open_modbus(page, gw, clock=True)
     dev.silent = True
@@ -246,6 +322,15 @@ async def test_command_writes_its_steps(page, gw):
     await page.click("#commands button:has-text('Сброс')")
     await page.wait_for_function("document.getElementById('cmd-msg').textContent === 'Команда «Сброс» выполнена'")
     assert dev.writes[-1] == (19, [0])
+
+
+async def test_command_step_refused_reported(page, gw):
+    dev = await open_modbus(page, gw)
+    dev.answer = {"ERR": 4}
+    await page.click("#commands button:has-text('Сброс')")
+    await page.wait_for_function(
+        "document.getElementById('cmd-msg').textContent === "
+        "'Шаг не выполнен (адрес 19), прибор не ответил (ERR 4)'")
 
 
 # ── фаззинг ──────────────────────────────────────────────────────────────────
