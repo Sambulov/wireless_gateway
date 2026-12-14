@@ -80,18 +80,19 @@ class ModbusRegs:
         await req.respond(out)
 
 
-def map_listing(sta=SYS_OK, files=None, **extra):
+def map_listing(sta=SYS_OK, files=None, text=MAP_TEXT, **extra):
     """Ответ sys.files на /regmaps как у прошивки: STA в каждом ответе."""
     if files is None:
-        files = [{"NAME": MAP_NAME, "SIZE": len(MAP_TEXT.encode()), "DIR": False}]
+        files = [{"NAME": MAP_NAME, "SIZE": len(text.encode()), "DIR": False}]
     return {"STA": sta, "TOTAL": 2_162_688, "USED": 0, "PATH": "/regmaps", "PARENT": "/",
             "FILES": files, **extra}
 
 
-def serve_map(gw, sta=SYS_OK, **extra):
-    """Карта теста в /regmaps и ответ на sys.files с ней (extra — лишние поля ответа)."""
-    gw.files[f"regmaps/{MAP_NAME}"] = MAP_TEXT
+def serve_map(gw, sta=SYS_OK, text=MAP_TEXT, **extra):
+    """Карта теста в /regmaps и ответ на sys.files с ней (extra — лишние поля ответа;
+    text — своя карта, например с тем, что валидатор карт не пропустил бы)."""
+    gw.files[f"regmaps/{MAP_NAME}"] = text
 
     async def files(gw_, req):
-        await req.respond(map_listing(sta, **extra))
+        await req.respond(map_listing(sta, text=text, **extra))
     gw.route("sys.files", files)

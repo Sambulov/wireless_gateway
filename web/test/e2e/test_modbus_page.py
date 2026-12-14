@@ -5,12 +5,14 @@
 Значение, которое страница не может показать честно (слово вне 0..65535, не
 число, NaN/±∞ из float), — «?».
 """
+import json
+
 import pytest
 
 from gw import protocol
 from gw.files import SYS_BAD_ARG, SYS_OK
 from gw.fuzz import FuzzGateway
-from modbus_regs import MAP_NAME, ModbusRegs, serve_map
+from modbus_regs import MAP_NAME, MAP_TEXT, ModbusRegs, serve_map
 
 GARBAGE = ("undefined", "NaN", "Infinity", "[object", "null")
 MSG_IS = "t => document.getElementById('conn-msg').textContent.startsWith(t)"
@@ -21,10 +23,21 @@ CELL = """a => {
 CELL_IS = "([a, t]) => (" + CELL + ")(a) === t"
 
 
-async def open_modbus(page, gw, regs=None, clock=False):
-    """Страница с картой теста: карта прочитана, UART настроен, опрос идёт."""
+async def final_msg(page, done):
+    """Дождаться итогового сообщения (done — JS-условие на текст) и вернуть его целиком:
+    сравнивается точно, а не по началу строки."""
+    await page.wait_for_function(f"t => ({done})(document.getElementById('conn-msg').textContent)")
+    return await page.evaluate("document.getElementById('conn-msg').textContent")
+
+
+AFTER_WRITE = "t => t.includes('перечитан')"     # запись закончилась перечиткой (удачной или нет)
+ANY_MSG = "t => t !== ''"
+
+
+async def open_modbus(page, gw, regs=None, clock=False, text=MAP_TEXT):
+    """Страница с картой теста (или своей — text): карта прочитана, UART настроен, опрос идёт."""
     dev = ModbusRegs(gw, regs)
-    serve_map(gw)
+    serve_map(gw, text=text)
     if clock:
         await page.clock.install()
     await page.goto(gw.url("modbus.html"))
@@ -216,6 +229,8 @@ async def test_silent_device_reported(page, gw):
 # ── запись ───────────────────────────────────────────────────────────────────
 
 async def write(page, addr, value):
+    """Записать через поле строки; сообщение сначала очищается — итог ждём новый."""
+    await page.evaluate("document.getElementById('conn-msg').textContent = ''")
     row = await row_input(page, addr)
     field = row.locator("input, select").first
     if await field.evaluate("e => e.tagName") == "SELECT":
@@ -226,11 +241,11 @@ async def write(page, addr, value):
 
 
 # «Уставка»: ×0.1 Гц, в карте min 0, max 500.
-# (класс, значение в поле, что уходит в регистр, что в ячейке после)
+# (класс, значение в поле, что уходит в регистр, «записан: …», что в ячейке после)
 WRITE_CASES = [
-    ("граница", "0", [0], "0.0 Гц"),
-    ("граница", "500", [5000], "500.0 Гц"),
-    ("внутри", "25.5", [255], "25.5 Гц"),
+    ("граница", "0", [0], "0 Гц", "0.0 Гц"),
+    ("граница", "500", [5000], "500 Гц", "500.0 Гц"),
+    ("внутри", "25.5", [255], "25.5 Гц", "25.5 Гц"),
 ]
 # (класс, регистр, значение в поле, сообщение) — записи нет
 WRITE_REFUSED = [
@@ -244,11 +259,11 @@ WRITE_REFUSED = [
 
 async def test_write_scaled_u16_by_class(page, gw):
     dev = await open_modbus(page, gw)
-    for kind, value, words, shown in WRITE_CASES:
+    for kind, value, words, written, shown in WRITE_CASES:
         before, reads_before = len(dev.writes), len(dev.reads)
-        await page.evaluate("document.getElementById('conn-msg').textContent = ''")
         await write(page, 20, value)
-        await page.wait_for_function(MSG_IS, arg="Регистр 20 записан и перечитан")   # после записи — перечитан
+        assert await final_msg(page, AFTER_WRITE) == \
+            f"Регистр 20 записан: {written}, перечитан: {shown}", kind
         assert dev.writes[before:] == [(20, words)], kind
         assert (20, 1) in dev.reads[reads_before:], kind     # перечитан именно он
         assert await cell(page, 20) == shown, kind
@@ -257,9 +272,8 @@ async def test_write_scaled_u16_by_class(page, gw):
 async def test_write_out_of_range_refused(page, gw):
     dev = await open_modbus(page, gw)
     for kind, addr, value, text in WRITE_REFUSED:
-        await page.evaluate("document.getElementById('conn-msg').textContent = ''")
         await write(page, addr, value)
-        await page.wait_for_function(MSG_IS, arg=text)
+        assert await final_msg(page, ANY_MSG) == text, kind
         assert dev.writes == [], kind
 
 
@@ -268,41 +282,79 @@ async def test_write_out_of_range_refused(page, gw):
 async def open_group_c(page, gw, regs=None):
     dev = await open_modbus(page, gw, regs)
     await page.click("text=C — Запись по типам")
-    await page.wait_for_selector("#reg-body td.addr:text-is('63')")
+    await page.wait_for_selector("#reg-body td.addr:text-is('75')")
     return dev
 
 
-# (класс, регистр, ввод, слова в регистр)
+# Ожидания посчитаны независимо от страницы: слова — по IEEE 754 / дополнительному
+# коду (struct.pack), тексты — как их печатает JS (toFixed по decimals карты).
+# (класс, регистр, ввод, слова в регистр, «записан: …», ячейка после перечитки)
 WRITE_TYPED_OK = [
-    ("s16: граница", 50, "-32768", [0x8000]),
-    ("s16: граница", 50, "32767", [0x7FFF]),
-    ("s16: внутри", 50, "-5", [0xFFFB]),
-    ("f32: внутри, без округления", 51, "1.5", [0x3FC0, 0]),
-    ("f32: внутри, отрицательное", 51, "-5.5", [0xC0B0, 0]),
-    ("f32: граница", 51, "3.4028234663852886e38", [0x7F7F, 0xFFFF]),
-    ("s32, масштаб −0.5, смещение 100: внутри", 53, "90", [0, 20]),
-    ("s32, масштаб −0.5, смещение 100: граница (raw −2^31)", 53, "1073741924", [0x8000, 0]),
-    ("s32, масштаб −0.5, смещение 100: граница (raw 2^31−1)", 53, "-1073741723.5", [0x7FFF, 0xFFFF]),
-    ("u64: граница", 55, "0", [0, 0, 0, 0]),
-    ("u64: граница точности 2^53−1", 55, "9007199254740991", [0x001F, 0xFFFF, 0xFFFF, 0xFFFF]),
-    ("u64: внутри", 55, "70000", [0, 0, 1, 4464]),
-    ("bcd: граница", 59, "0", [0]),
-    ("bcd: граница", 59, "9999", [0x9999]),
-    ("bcd: внутри — десятичные цифры по тетраде", 59, "1234", [0x1234]),
-    ("max_from: граница", 61, "100", [100]),
-    ("шаг 0.3: внутри", 63, "499.8", [1666]),
+    ("s16: граница", 50, "-32768", [0x8000], "-32768", "-32768"),
+    ("s16: граница", 50, "32767", [0x7FFF], "32767", "32767"),
+    ("s16: внутри", 50, "-5", [0xFFFB], "-5", "-5"),
+    ("f32: внутри, без округления", 51, "1.5", [0x3FC0, 0], "1.5", "1.50"),
+    ("f32: внутри, отрицательное", 51, "-5.5", [0xC0B0, 0], "-5.5", "-5.50"),
+    ("f32: внутри, не представимо точно — назван записанный f32", 51, "0.1",
+     [0x3DCC, 0xCCCD], "0.10000000149", "0.10"),
+    ("f32: граница", 51, "3.4028234663852886e38", [0x7F7F, 0xFFFF],
+     "3.4028234663852886e+38", "3.4028234663852886e+38"),
+    ("f32: граница", 51, "-3.4028234663852886e38", [0xFF7F, 0xFFFF],
+     "-3.4028234663852886e+38", "-3.4028234663852886e+38"),
+    ("f32 × 0.1 + 100: внутри (raw −745)", 64, "25.5", [0xC43A, 0x4000], "25.5", "25.50"),
+    ("f64: внутри", 66, "0.1", [0x3FB9, 0x9999, 0x9999, 0x999A], "0.1", "0.100"),
+    ("f64: граница", 66, "1.7976931348623157e308", [0x7FEF, 0xFFFF, 0xFFFF, 0xFFFF],
+     "1.7976931348623157e+308", "1.7976931348623157e+308"),
+    ("s32 × −0.5 + 100: внутри", 53, "90", [0, 20], "90", "90.0"),
+    ("s32 × −0.5 + 100: граница (raw −2^31)", 53, "1073741924", [0x8000, 0],
+     "1073741924", "1073741924.0"),
+    ("s32 × −0.5 + 100: граница (raw 2^31−1)", 53, "-1073741723.5", [0x7FFF, 0xFFFF],
+     "-1073741723.5", "-1073741723.5"),
+    ("u64: граница", 55, "0", [0, 0, 0, 0], "0", "0"),
+    ("u64: граница точности 2^53−1", 55, "9007199254740991", [0x001F, 0xFFFF, 0xFFFF, 0xFFFF],
+     "9007199254740991", "9007199254740991"),
+    ("u64: внутри", 55, "70000", [0, 0, 1, 4464], "70000", "70000"),
+    ("s64: граница точности −(2^53−1)", 70, "-9007199254740991", [0xFFE0, 0, 0, 1],
+     "-9007199254740991", "-9007199254740991"),
+    ("s64: внутри", 70, "-1", [0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF], "-1", "-1"),
+    ("bcd: граница", 59, "0", [0], "0", "0000"),
+    ("bcd: граница", 59, "9999", [0x9999], "9999", "9999"),
+    ("bcd: внутри — десятичные цифры по тетраде", 59, "1234", [0x1234], "1234", "1234"),
+    ("max_from: граница", 61, "100", [100], "100", "100"),
+    ("шаг 0.3: внутри", 63, "499.8", [1666], "499.8", "499.8"),
+    ("шаг 0.3: округление — назван записанный", 63, "100", [333], "99.9", "99.9"),
 ]
-# (класс, регистр, ввод, начало сообщения) — записи нет
+# (класс, регистр, ввод, сообщение целиком) — записи нет
 WRITE_TYPED_REFUSED = [
     ("s16: за пределами", 50, "-32769", "Значение -32769 вне диапазона -32768…32767"),
     ("s16: за пределами", 50, "32768", "Значение 32768 вне диапазона -32768…32767"),
-    ("f32: за пределами", 51, "3.5e38", "Значение 3.5e+38 вне диапазона -3.40282346639e+38…3.40282346639e+38"),
-    ("s32 обратный: за пределами", 53, "1073741924.5", "Значение 1073741924.5 вне диапазона -1073741723.5…1073741924"),
-    ("u64: за пределами точности", 55, "9007199254740993", "Значение 9007199254740992 не записать точно"),
+    ("s16: другой тип (пустое поле)", 50, "", "Некорректное значение"),
+    ("f32: за пределами", 51, "3.5e38",
+     "Значение 3.5e+38 вне диапазона -3.4028234663852886e+38…3.4028234663852886e+38"),
+    ("f32: за пределами", 51, "-3.5e38",
+     "Значение -3.5e+38 вне диапазона -3.4028234663852886e+38…3.4028234663852886e+38"),
+    ("s32 × −0.5 + 100: за пределами", 53, "1073741924.5",
+     "Значение 1073741924.5 вне диапазона -1073741723.5…1073741924"),
+    ("s32 × −0.5 + 100: за пределами", 53, "-1073741724",
+     "Значение -1073741724 вне диапазона -1073741723.5…1073741924"),
+    ("u64: за пределами точности", 55, "9007199254740993",
+     "Значение 9007199254740992 не записать точно: в регистре было бы 9007199254740992, "
+     "а точно представимы целые до 2^53"),
     ("u64: максимум типа не представим в double", 55, "18446744073709551615",
-     "Значение 18446744073709552000 не записать точно"),
-    ("u64: за пределами", 55, "-1", "Значение -1 вне диапазона 0…"),
+     "Значение 18446744073709552000 не записать точно: в регистре было бы 18446744073709552000, "
+     "а точно представимы целые до 2^53"),
+    ("u64: за пределами", 55, "-1", "Значение -1 вне диапазона 0…18446744073709552000"),
+    ("s64: минимум типа не представим в double", 70, "-9223372036854775808",
+     "Значение -9223372036854776000 не записать точно: в регистре было бы -9223372036854776000, "
+     "а точно представимы целые до 2^53"),
+    ("s64: за пределами", 70, "-1e19",
+     "Значение -10000000000000000000 вне диапазона -9223372036854776000…9223372036854776000"),
     ("bcd: за пределами", 59, "10000", "Значение 10000 вне диапазона 0…9999"),
+    ("bcd: за пределами", 59, "-1", "Значение -1 вне диапазона 0…9999"),
+    ("bcd с полями — формат ввода не совпал бы с показом", 74, "12",
+     "Регистр 74: запись BCD с полями, масштабом или словарём не поддерживается"),
+    ("bcd с масштабом", 75, "12.3",
+     "Регистр 75: запись BCD с полями, масштабом или словарём не поддерживается"),
     ("max_from: за пределами", 61, "101", "Значение 101 вне диапазона 0…100"),
     ("шаг 0.3: округление выводит за max", 63, "500",
      "Значение 500 после округления до шага 0.3 — 500.1, вне диапазона 0…500"),
@@ -311,30 +363,24 @@ WRITE_TYPED_REFUSED = [
 
 async def test_write_typed_by_class(page, gw):
     dev = await open_group_c(page, gw, {60: 100})
-    for kind, addr, value, words in WRITE_TYPED_OK:
+    await page.wait_for_function(CELL_IS, arg=[60, "100"])
+    for kind, addr, value, words, written, shown in WRITE_TYPED_OK:
         before = len(dev.writes)
-        await page.evaluate("document.getElementById('conn-msg').textContent = ''")
         await write(page, addr, value)
-        await page.wait_for_function(MSG_IS, arg=f"Регистр {addr} записан и перечитан")
+        # туда: что ушло в прибор; обратно: что перечитано и показано; и что сказано
+        assert await final_msg(page, AFTER_WRITE) == \
+            f"Регистр {addr} записан: {written}, перечитан: {shown}", kind
         assert dev.writes[before:] == [(addr, words)], kind
+        assert await cell(page, addr) == shown, kind
 
 
 async def test_write_typed_refused_by_class(page, gw):
     dev = await open_group_c(page, gw, {60: 100})
     await page.wait_for_function(CELL_IS, arg=[60, "100"])
     for kind, addr, value, text in WRITE_TYPED_REFUSED:
-        await page.evaluate("document.getElementById('conn-msg').textContent = ''")
         await write(page, addr, value)
-        await page.wait_for_function(MSG_IS, arg=text)
+        assert await final_msg(page, ANY_MSG) == text, kind
         assert dev.writes == [], kind
-
-
-async def test_written_value_named_after_rounding(page, gw):
-    dev = await open_group_c(page, gw)
-    await write(page, 63, "100")                       # 100 / 0.3 = 333.33 → 333 → 99.9
-    await page.wait_for_function(MSG_IS, arg="Регистр 63 записан")
-    assert dev.writes[-1] == (63, [333])
-    await page.wait_for_function(CELL_IS, arg=[63, "99.9"])
 
 
 async def test_negative_scale_and_offset_shown(page, gw):
@@ -367,17 +413,16 @@ async def test_values_group_c_by_class(page, gw):
 async def test_write_u32_max_accepted(page, gw):
     dev = await open_modbus(page, gw)
     await write(page, 21, "4294967295")
-    await page.wait_for_function(MSG_IS, arg="Регистр 21 записан и перечитан")
+    assert await final_msg(page, AFTER_WRITE) == \
+        "Регистр 21 записан: 4294967295, перечитан: 4294967295"
     assert dev.writes[-1] == (21, [0xFFFF, 0xFFFF])
     assert await cell(page, 21) == "4294967295"
 
 
 async def test_write_not_a_number_refused(page, gw):
     dev = await open_modbus(page, gw)
-    row = await row_input(page, 20)
-    await row.locator("input").fill("")
-    await row.locator("button", has_text="Записать").click()
-    await page.wait_for_function(MSG_IS, arg="Некорректное значение")
+    await write(page, 20, "")
+    assert await final_msg(page, ANY_MSG) == "Некорректное значение"
     assert dev.writes == []
 
 
@@ -385,7 +430,7 @@ async def test_write_u32_uses_fn16_and_rereads(page, gw):
     dev = await open_modbus(page, gw)
     reads_before = len(dev.reads)
     await write(page, 21, 70000)
-    await page.wait_for_function(MSG_IS, arg="Регистр 21 записан и перечитан")
+    assert await final_msg(page, AFTER_WRITE) == "Регистр 21 записан: 70000, перечитан: 70000"
     fn16 = [r for r in dev.requests if r["FN"] == 16][-1]
     assert (fn16["RA"], fn16["RVC"], fn16["RD"]) == (21, 2, [1, 4464])
     assert (21, 2) in dev.reads[reads_before:]
@@ -405,7 +450,7 @@ async def test_write_modbus_exception_reported(page, gw):
     dev.only = {20}
     dev.error = 2
     await write(page, 20, "1")
-    await page.wait_for_function(MSG_IS, arg="Ошибка записи 20: недопустимый адрес (CV 2)")
+    assert await final_msg(page, ANY_MSG) == "Ошибка записи 20: недопустимый адрес (CV 2)"
 
 
 # Кадр исключения (ERR 1 + CV) — от прибора или от драйвера шлюза; ERR без CV — отказ до линии.
@@ -420,20 +465,22 @@ async def test_write_modbus_exception_reported(page, gw):
     ({"ERR": 5}, "порт занят (ERR 5)"),
     ({"ERR": 9}, "ошибка шлюза (ERR 9)"),
     ({"ERR": {}}, "ошибка шлюза (ERR ?)"),
+    ({"ERR": "constructor"}, "ошибка шлюза (ERR constructor)"),     # не метод Object
+    ({"ERR": 1, "CV": "toString"}, "исключение Modbus (CV toString)"),
 ])
 async def test_write_refused_by_gateway_reported(page, gw, answer, why):
     dev = await open_modbus(page, gw)
     dev.only = {20}
     dev.answer = answer
     await write(page, 20, "1")
-    await page.wait_for_function(MSG_IS, arg=f"Ошибка записи 20: {why}")
+    assert await final_msg(page, ANY_MSG) == f"Ошибка записи 20: {why}"
 
 
 async def test_write_refused_by_core_status_reported(page, gw):
     dev = await open_modbus(page, gw)
     dev.status = protocol.STA_NO_HANDLER
     await write(page, 20, "1")
-    await page.wait_for_function(MSG_IS, arg="Ошибка записи 20: шлюз отказал (0x8000000E)")
+    assert await final_msg(page, ANY_MSG) == "Ошибка записи 20: шлюз отказал (0x8000000E)"
 
 
 async def test_failed_reread_shows_question_mark_not_guess(page, gw):
@@ -443,7 +490,8 @@ async def test_failed_reread_shows_question_mark_not_guess(page, gw):
     dev.only = {20}
     dev.read_answer = {"ERR": 5}
     await write(page, 20, "25.5")
-    await page.wait_for_function(MSG_IS, arg="Регистр 20 записан, но не перечитан: порт занят (ERR 5)")
+    assert await final_msg(page, AFTER_WRITE) == \
+        "Регистр 20 записан: 25.5 Гц, но не перечитан: порт занят (ERR 5)"
     assert dev.writes[-1] == (20, [255])
     assert await cell(page, 20) == "?"
 
@@ -453,7 +501,8 @@ async def test_short_reread_reason_is_no_data(page, gw):
     dev.only = {20}
     dev.read_answer = {"ADR": 7, "FN": 3, "CV": 0, "RA": 20, "RC": 0, "ERR": 0, "RD": []}
     await write(page, 20, "25.5")
-    await page.wait_for_function(MSG_IS, arg="Регистр 20 записан, но не перечитан: ответ без данных")
+    assert await final_msg(page, AFTER_WRITE) == \
+        "Регистр 20 записан: 25.5 Гц, но не перечитан: ответ без данных"
     assert await cell(page, 20) == "?"
 
 
@@ -463,7 +512,7 @@ async def test_write_without_reply_reported(page, gw):
     await write(page, 20, "1")
     await page.wait_for_timeout(100)
     await page.clock.fast_forward(3100)
-    await page.wait_for_function(MSG_IS, arg="Ошибка записи 20: нет ответа")
+    assert await final_msg(page, ANY_MSG) == "Ошибка записи 20: нет ответа"
 
 
 async def test_command_writes_its_steps(page, gw):
@@ -480,6 +529,55 @@ async def test_command_with_non_word_step_not_started(page, gw):
         "document.getElementById('cmd-msg').textContent === 'Команда «Не слово» не выполнена: "
         "в карте шаг (адрес 20) со значением 70000 — не слово 0…65535'")
     assert dev.writes == []                               # и первый, верный, шаг не ушёл
+
+
+# Шаги команд по классам: карта с ними подставляется из теста — часть из них
+# валидатор карт не пропустил бы, а страница должна отказать сама.
+# (класс, второй шаг, причина в сообщении); первый шаг верный — он не должен уйти.
+COMMAND_STEPS_REFUSED = [
+    ("другой тип: нет value", {"addr": 20}, "шаг (адрес 20) без значения"),
+    ("другой тип: value_from", {"addr": 20, "value_from": {"addr": 19}},
+     "шаг (адрес 20) с value_from — страница его не поддерживает"),
+    ("другой тип: null", {"addr": 20, "value": None},
+     "шаг (адрес 20) со значением null — не слово 0…65535"),
+    ("другой тип: строка", {"addr": 20, "value": "5"},
+     'шаг (адрес 20) со значением "5" — не слово 0…65535'),
+    ("другой тип: дробное", {"addr": 20, "value": 1.5},
+     "шаг (адрес 20) со значением 1.5 — не слово 0…65535"),
+    ("за пределами: −1", {"addr": 20, "value": -1},
+     "шаг (адрес 20) со значением -1 — не слово 0…65535"),
+    ("за пределами: 65536 в списке", {"addr": 21, "value": [1, 65536]},
+     "шаг (адрес 21) со значением 65536 — не слово 0…65535"),
+    ("граница: пустой список", {"addr": 21, "value": []},
+     "шаг (адрес 21) с пустым списком значений"),
+    ("другой тип: адрес строкой", {"addr": "20", "value": 1}, 'адрес "20" — не 0…65535'),
+    ("за пределами: адрес 65536", {"addr": 65536, "value": 1}, "адрес 65536 — не 0…65535"),
+]
+RESET_CMD = '{ "id": "reset", "name": "Сброс", "steps": [ { "write": { "addr": 19, "value": 0 } } ] }'
+
+
+def map_with_command(second_step):
+    cmd = {"id": "probe", "name": "Проба",
+           "steps": [{"write": {"addr": 19, "value": 0}}, {"write": second_step}]}
+    assert MAP_TEXT.count(RESET_CMD) == 1
+    return MAP_TEXT.replace(RESET_CMD, RESET_CMD + ",\n    " + json.dumps(cmd, ensure_ascii=False))
+
+
+@pytest.mark.parametrize("kind, step, why", COMMAND_STEPS_REFUSED, ids=[c[0] for c in COMMAND_STEPS_REFUSED])
+async def test_command_step_by_class_not_started(page, gw, kind, step, why):
+    dev = await open_modbus(page, gw, text=map_with_command(step))
+    await page.click("#commands button:has-text('Проба')")
+    await page.wait_for_function("document.getElementById('cmd-msg').textContent !== ''")
+    assert await page.evaluate("document.getElementById('cmd-msg').textContent") == \
+        f"Команда «Проба» не выполнена: в карте {why}"
+    assert dev.writes == []
+
+
+async def test_command_max_words_written(page, gw):
+    dev = await open_modbus(page, gw, text=map_with_command({"addr": 21, "value": [65535, 0]}))
+    await page.click("#commands button:has-text('Проба')")
+    await page.wait_for_function("document.getElementById('cmd-msg').textContent === 'Команда «Проба» выполнена'")
+    assert dev.writes == [(19, [0]), (21, [65535, 0])]
 
 
 async def test_command_step_refused_reported(page, gw):

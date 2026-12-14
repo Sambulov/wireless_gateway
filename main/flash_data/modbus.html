@@ -357,6 +357,10 @@ function fmtEng(reg, value) {
  * значение называется в сообщении; float пишется как есть. */
 
 const F32_MAX = 3.4028234663852886e38;
+/* Число для сообщения: целое — как есть (2^53 и больше не округлять до
+ * 12 знаков — получилось бы другое число), дробное — без хвоста double. */
+const numText = x => !Number.isFinite(x) ? (x < 0 ? '−∞' : '∞')
+                   : Number.isInteger(x) ? String(x) : String(+x.toPrecision(12));
 const isBcd = reg => reg.type === 'bcd' || !!reg.bcd;
 const bcdDigits = reg => (reg.bcd || [4]).reduce((a, b) => a + b, 0);
 
@@ -395,20 +399,30 @@ function encodeWrite(map, reg, value) {
     const v = reg.value || {};
     const scale = v.scale === undefined ? 1 : v.scale, offset = v.offset || 0;
     const unit = v.unit ? ' ' + v.unit : '';
-    const num = x => String(+x.toPrecision(12));
+    const num = numText;
+    const kind = (TYPES[reg.type] || [2, false])[1];
     if (!Number.isFinite(value)) return { error: 'Некорректное значение' };
     if (!scale) return { error: `Регистр ${reg.addr}: в карте масштаб 0 — записать нельзя` };
+    /* BCD пишется только простой: одно поле до 4 цифр в одном слове, без
+     * масштаба и словаря — для остального формат ввода не совпал бы с показом
+     * («12.34» у полей [2,2], словарь сравнивает сырое слово). */
+    if (isBcd(reg) && (typeWords(reg) !== 1 || (reg.bcd && reg.bcd.length !== 1) || bcdDigits(reg) > 4
+                       || scale !== 1 || offset || reg.enum || reg.enum_from))
+        return { error: `Регистр ${reg.addr}: запись BCD с полями, масштабом или словарём не поддерживается` };
     const { lo, hi } = writeRange(reg);
-    const outside = x => x < lo - Math.abs(lo) * 1e-12 - 1e-9 || x > hi + Math.abs(hi) * 1e-12 + 1e-9;
+    /* Допуск — только на десятичную арифметику масштаба у целых; float пишется
+     * как есть и сверяется строго. */
+    const tol = x => kind === 'f' ? 0 : Math.abs(x) * 1e-12 + 1e-9;
+    const outside = x => x < lo - tol(lo) || x > hi + tol(hi);
     const range = `${num(lo)}…${num(hi)}${unit}`;
     if (outside(value)) return { error: `Значение ${value} вне диапазона ${range}` };
 
-    const kind = (TYPES[reg.type] || [2, false])[1];
     let raw = (value - offset) / scale, written = value;
     if (kind !== 'f') {
         raw = Math.round(raw);
         if (!Number.isSafeInteger(raw))
-            return { error: `Значение ${value} не записать точно: больше 2^53` };
+            return { error: `Значение ${value} не записать точно: в регистре было бы ${raw}, `
+                          + `а точно представимы целые до 2^53` };
         const b = rawBounds(reg);
         written = raw * scale + offset;
         if (BigInt(raw) < b.lo || BigInt(raw) > b.hi || outside(written))
@@ -431,7 +445,9 @@ function encodeWrite(map, reg, value) {
         default: dv.setUint16(0, raw);
     }
     const words = reverseOrder(bytesToWords(Array.from(new Uint8Array(dv.buffer))), order);
-    return { words: words.map(w => w & 0xffff), written: reg.type === 'f32' ? dv.getFloat32(0) : written };
+    /* f32 хранит не всё, что введено: называем то, что легло в регистр. */
+    return { words: words.map(w => w & 0xffff),
+             written: reg.type === 'f32' ? dv.getFloat32(0) * scale + offset : written };
 }
 
 /* ── Состояние ───────────────────────────────────────────────────────────── */
@@ -507,8 +523,10 @@ function whyFailed(res) {
     if (!res) return 'нет ответа';
     const show = v => (typeof v === 'number' || typeof v === 'string') ? String(v) : '?';
     if (res.ERR) {
-        if (res.CV !== undefined) return `${MB_EXC_TEXT[res.CV] || 'исключение Modbus'} (CV ${show(res.CV)})`;
-        return `${MB_ERR_TEXT[res.ERR] || 'ошибка шлюза'} (ERR ${show(res.ERR)})`;
+        /* hasOwn: код "constructor" не должен найти метод Object */
+        const text = (t, k) => (typeof k === 'number' && Object.hasOwn(t, k)) ? t[k] : null;
+        if (res.CV !== undefined) return `${text(MB_EXC_TEXT, res.CV) || 'исключение Modbus'} (CV ${show(res.CV)})`;
+        return `${text(MB_ERR_TEXT, res.ERR) || 'ошибка шлюза'} (ERR ${show(res.ERR)})`;
     }
     if (res.STA !== undefined && res.STA !== STA_OK) return `шлюз отказал (${show(res.STA)})`;
     return 'ответ без данных';
@@ -1229,8 +1247,11 @@ async function writeRegister(reg, value) {
         msg('conn-msg', `Ошибка записи ${reg.addr}: ${whyFailed(res)}`, 'err');
         return;
     }
-    msg('conn-msg', `Регистр ${reg.addr} записан: ${+enc.written.toPrecision(12)}`
-        + `${reg.value && reg.value.unit ? ' ' + reg.value.unit : ''}`, 'ok');
+    /* Записанное (после округления до шага) остаётся в итоговом сообщении:
+     * промежуточное затёрлось бы перечиткой. */
+    const said = `Регистр ${reg.addr} записан: ${numText(enc.written)}`
+        + `${reg.value && reg.value.unit ? ' ' + reg.value.unit : ''}`;
+    msg('conn-msg', said, 'ok');
     /* Перечитываем именно этот регистр: обычный такт читает только
      * изменяемые, и уставка без этого осталась бы со старым значением.
      * Не перечитался — «?»: старое значение уже не верно, а «≈ min» — догадка. */
@@ -1240,9 +1261,8 @@ async function writeRegister(reg, value) {
     state.set(reg.addr, ok ? back.RD.slice(0, n).map(toWord) : new Array(n).fill(null));
     stateTs.set(reg.addr, Date.now());
     updateValues();
-    if (ok) msg('conn-msg', `Регистр ${reg.addr} записан и перечитан: `
-        + valueText(reg, state.get(reg.addr)), 'ok');
-    else msg('conn-msg', `Регистр ${reg.addr} записан, но не перечитан: ${whyFailed(back)}`, 'warn');
+    if (ok) msg('conn-msg', `${said}, перечитан: ${valueText(reg, state.get(reg.addr))}`, 'ok');
+    else msg('conn-msg', `${said}, но не перечитан: ${whyFailed(back)}`, 'warn');
 }
 
 function renderAlarms() {
@@ -1287,11 +1307,17 @@ async function runCommand(cmd) {
     const isWord = x => Number.isInteger(x) && x >= 0 && x <= 0xffff;
     for (const step of cmd.steps || []) {
         if (!step.write) continue;
-        const vals = Array.isArray(step.write.value) ? step.write.value : [step.write.value];
-        const bad = vals.find(x => !isWord(x));
-        if (bad !== undefined || !vals.length) {
-            msg('cmd-msg', `Команда «${cmd.name || cmd.id}» не выполнена: в карте шаг (адрес `
-                + `${step.write.addr}) со значением ${JSON.stringify(bad)} — не слово 0…65535`, 'err');
+        const w = step.write;
+        const vals = Array.isArray(w.value) ? w.value : [w.value];
+        const bad = vals.findIndex(x => !isWord(x));
+        const why = !isWord(w.addr) ? `адрес ${JSON.stringify(w.addr)} — не 0…65535`
+                  : 'value_from' in w ? `шаг (адрес ${w.addr}) с value_from — страница его не поддерживает`
+                  : !('value' in w) ? `шаг (адрес ${w.addr}) без значения`
+                  : !vals.length ? `шаг (адрес ${w.addr}) с пустым списком значений`
+                  : bad >= 0 ? `шаг (адрес ${w.addr}) со значением ${JSON.stringify(vals[bad]) ?? 'undefined'} — не слово 0…65535`
+                  : null;
+        if (why) {
+            msg('cmd-msg', `Команда «${cmd.name || cmd.id}» не выполнена: в карте ${why}`, 'err');
             return;
         }
     }

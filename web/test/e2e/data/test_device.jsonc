@@ -51,7 +51,13 @@
         { "addr": 61, "name": "До предела", "type": "u16", "access": "RW", "value": { "max_from": { "addr": 60 } } },
         { "addr": 62, "name": "Режим (копия)", "type": "u16", "access": "R", "enum_from": { "addr": 19 } },
         { "addr": 63, "name": "Шаг 0.3", "type": "u16", "access": "RW",
-          "value": { "scale": 0.3, "max": 500, "decimals": 1 } }
+          "value": { "scale": 0.3, "max": 500, "decimals": 1 } },
+        { "addr": 64, "name": "F32 масштаб", "type": "f32", "access": "RW",
+          "value": { "scale": 0.1, "offset": 100, "decimals": 2 } },
+        { "addr": 66, "name": "F64", "type": "f64", "access": "RW", "value": { "decimals": 3 } },
+        { "addr": 70, "name": "S64", "type": "s64", "access": "RW" },
+        { "addr": 74, "name": "BCD поля", "type": "bcd", "access": "RW", "bcd": [2, 2] },
+        { "addr": 75, "name": "BCD масштаб", "type": "bcd", "access": "RW", "value": { "scale": 0.1 } }
       ]
     }
   ],
