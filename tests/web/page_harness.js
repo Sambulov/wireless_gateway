@@ -24,7 +24,13 @@ function stub(name) {
 
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const html = fs.readFileSync(input.page, 'utf8');
-const code = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]).join('\n');
+const path = require('path');
+// Свои скрипты страницы (src) — до встроенных, как в браузере: адрес шлюза
+// страница берёт из terminal/gateway_url.js.
+const own = [...html.matchAll(/<script[^>]*\bsrc="([^"]+)"[^>]*><\/script>/gi)]
+  .map(m => fs.readFileSync(path.resolve(path.dirname(input.page), m[1]), 'utf8'));
+const inline = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]);
+const code = own.concat(inline).join('\n');
 
 const elements = {};
 const document = stub('document');
@@ -43,13 +49,13 @@ FakeWS.OPEN = 1;
 const ctx = {
   document, window: stub('window'), console: { log() {}, error() {}, warn() {} },
   WebSocket: FakeWS, JSON, Math, Date: { now: () => now }, Array, Object, Map, Set, Number, String,
-  parseInt, parseFloat, isNaN, Promise,
+  parseInt, parseFloat, isNaN, Promise, URL, URLSearchParams,
   setTimeout: (f, ms) => { timers.push({ f, at: now + (ms || 0), every: 0 }); return timers.length; },
   setInterval: (f, ms) => { timers.push({ f, at: now + ms, every: ms }); return timers.length; },
   clearInterval: id => { if (timers[id - 1]) timers[id - 1].dead = true; },
   clearTimeout: id => { if (timers[id - 1]) timers[id - 1].dead = true; },
   requestAnimationFrame: () => 0, performance: { now: () => now },
-  location: { hostname: 'gw', port: '' }, alert() {}, confirm: () => true,
+  location: { hostname: 'gw', port: '', search: '' }, alert() {}, confirm: () => true,
 };
 ctx.window.location = ctx.location;
 vm.createContext(ctx);

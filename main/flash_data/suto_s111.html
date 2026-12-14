@@ -283,6 +283,7 @@
         </div>
     </div>
 
+    <script src="terminal/gateway_url.js"></script>
     <script>
     // ── Register definitions ──────────────────────────────────────────────────
     // All measurement registers are float32 (2 consecutive uint16 words, big-endian)
@@ -391,9 +392,8 @@
     }
 
     // ── WebSocket ─────────────────────────────────────────────────────────────
-    const WS_PORT = (window.location.port === '8080') ? '8081' : 81; // под QEMU WS проброшен на 8081
     function connect() {
-        ws = new WebSocket(`ws://${window.location.hostname}:${WS_PORT}/api`);
+        ws = new WebSocket(gatewayUrl(window.location));
         ws.onopen    = onOpen;
         ws.onclose   = onClose;
         ws.onerror   = () => {};

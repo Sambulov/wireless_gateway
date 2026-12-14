@@ -145,13 +145,13 @@
 
 </div>
 
+<script src="terminal/gateway_url.js"></script>
 <script>
 /* ═══════════════════════════════════════════════════════════════════════════
  *  Универсальный интерпретатор карт регистров (modbus-regmap/1.0)
  *  Карты лежат на устройстве в /regmaps/*.jsonc, спецификация — tools/regmap/FORMAT.md
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-const WS_PORT = (location.port === '8080') ? '8081' : 81;  // под QEMU WS проброшен на 8081
 const REGMAP_DIR = '/regmaps';
 
 /* ── JSONC: комментарии и висячие запятые ─────────────────────────────────── */
@@ -404,7 +404,7 @@ const PORT_FID = {
 /* ── WebSocket к шлюзу ───────────────────────────────────────────────────── */
 
 function wsConnect() {
-    ws = new WebSocket(`ws://${location.hostname}:${WS_PORT}/api`);
+    ws = new WebSocket(gatewayUrl(location));
     ws.onopen = () => {
         setWs(true);
         /* Карту перечитываем только когда её ещё нет: на неровной связи
