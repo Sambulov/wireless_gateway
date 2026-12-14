@@ -1,0 +1,76 @@
+"""Ответы на uartN.modbus по таблице регистров теста.
+
+Прибор не моделируется: тест сам кладёт слова по адресам ({адрес: значение},
+значение уходит в RD как есть — можно и не слово) и смотрит, где страница их
+показала. Ответ — по форме прошивки (main/apih_modbus.c send_mb_frame):
+{ADR, FN, CV, RA, RC, ERR, RD}; RA — из запроса. Запись (FN 6/16) кладётся в
+таблицу и в writes.
+
+    regs = ModbusRegs(gw, {10: 1234})
+    regs.error = 2          # следующие ответы — исключение Modbus с этим кодом
+    regs.silent = True      # не отвечать вовсе
+    regs.shape = fn         # ответ на чтение — через fn(out) → out (RD не массив…)
+"""
+import pathlib
+
+from gw.files import SYS_OK
+
+MAP_NAME = "test_device.jsonc"
+MAP_TEXT = (pathlib.Path(__file__).parent / "data" / MAP_NAME).read_text(encoding="utf-8")
+
+
+class ModbusRegs:
+    def __init__(self, gw, regs=None, port=2):
+        self.regs = dict(regs or {})
+        self.requests, self.reads, self.writes, self.configs = [], [], [], []
+        self.error = None
+        self.silent = False
+        self.shape = None
+        gw.route(f"uart{port}.modbus", self._modbus)
+        gw.route(f"uart{port}.config", self._config)
+
+    async def _config(self, gw, req):
+        self.configs.append(req.arg)
+        await req.respond(req.arg if isinstance(req.arg, dict) else {})
+
+    async def _modbus(self, gw, req):
+        a = req.arg if isinstance(req.arg, dict) else {}
+        self.requests.append(a)
+        if self.silent:
+            return
+        fn, ra, rvc = a.get("FN"), a.get("RA", 0), a.get("RVC", 0)
+        out = {"ADR": a.get("ADR"), "FN": fn, "CV": 0, "RA": ra, "RC": 0, "ERR": 0, "RD": []}
+        if self.error is not None:
+            await req.respond({**out, "ERR": 1, "CV": self.error})
+            return
+        if fn == 3:
+            self.reads.append((ra, rvc))
+            out["RD"] = [self.regs.get(ra + i, 0) for i in range(rvc)]
+            out["RC"] = rvc
+            if self.shape:
+                out = self.shape(out)
+        elif fn == 6:
+            self.writes.append((ra, [rvc]))
+            self.regs[ra] = rvc
+        elif fn == 16:
+            words = list(a.get("RD") or [])
+            self.writes.append((ra, words))
+            for i, w in enumerate(words):
+                self.regs[ra + i] = w
+        await req.respond(out)
+
+
+def map_listing(sta=SYS_OK, files=None):
+    """Ответ sys.files на /regmaps как у прошивки: STA в каждом ответе."""
+    if files is None:
+        files = [{"NAME": MAP_NAME, "SIZE": len(MAP_TEXT.encode()), "DIR": False}]
+    return {"STA": sta, "TOTAL": 2_162_688, "USED": 0, "PATH": "/regmaps", "PARENT": "/", "FILES": files}
+
+
+def serve_map(gw, sta=SYS_OK):
+    """Карта теста в /regmaps и ответ на sys.files с ней."""
+    gw.files[f"regmaps/{MAP_NAME}"] = MAP_TEXT
+
+    async def files(gw_, req):
+        await req.respond(map_listing(sta))
+    gw.route("sys.files", files)

@@ -92,6 +92,7 @@ class TestGateway:
         self._tasks = set()         # работающие маршруты
         self.errors = []            # исключения маршрутов и on_connect
         self.on_connect = None      # async fn(conn) — при открытии соединения
+        self.files = {}             # путь → текст: файлы теста поверх root (карта регистров…)
 
     # ── жизненный цикл ──────────────────────────────────────────────────────
 
@@ -278,7 +279,12 @@ class TestGateway:
             self.errors.append(t.exception())
 
     async def _static_handler(self, request):
-        p = (self.root / request.match_info["path"]).resolve()
+        rel = request.match_info["path"]
+        if rel in self.files:
+            ctype = mimetypes.guess_type(rel)[0] or "text/plain"
+            return web.Response(text=self.files[rel], content_type=ctype.split(";")[0],
+                                headers={"Cache-Control": "no-store"})
+        p = (self.root / rel).resolve()
         if not p.is_relative_to(self.root):
             raise web.HTTPNotFound()
         if p.is_dir():
