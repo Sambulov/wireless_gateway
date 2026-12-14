@@ -64,7 +64,7 @@ cd web
 | `--port P` | 8080 | порт страниц; WebSocket — на P и P+1 |
 | `--host H` | 127.0.0.1 | `0.0.0.0` — открыть с другой машины |
 
-Каждая страница находит шлюз одинаково — `terminal/gateway_url.js`:
+Каждая страница находит шлюз одинаково — `main/flash_data/gateway_url.js`:
 `?gw=ws://…/api`, иначе страница на 8080 → WS на 8081 (как под QEMU), иначе
 порт 81 (прибор). На порту, отличном от 8080,
 `gw.serve` печатает адрес страницы с `?gw=`.
@@ -134,10 +134,12 @@ await gw.push_raw(fz.fuzz("x").api_frame())    # кадр протокола, в
 | `tx_queue.js` | логика | очередь передачи с подтверждением (`written`) |
 | `rx_frame.js` | логика | кадр приёма `{"RX":"<b64>#<b64>~…"}` → текст |
 | `uart_settings.js` | логика | настройки порта: вид списков ↔ вид прибора, строка «8N1» |
-| `gateway_url.js` | логика | куда открывать WebSocket (`?gw`, 8080→8081, 81) |
 | `view_dom.js` | адаптер | показ в DOM и xterm |
 | `page.js` | сборка | xterm, WebSocket, таймеры, localStorage → `TerminalSession` |
 | `index.html`, `xterm*` | — | разметка; xterm.js как есть |
+
+Адрес шлюза (`?gw`, 8080→8081, 81) — `main/flash_data/gateway_url.js`, общий
+для всех страниц; тесты — `test/unit/gateway_url.test.js`.
 
 Протокол (`uartN.*`, N — 0, 1, 2):
 

@@ -26,7 +26,7 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const html = fs.readFileSync(input.page, 'utf8');
 const path = require('path');
 // Свои скрипты страницы (src) — до встроенных, как в браузере: адрес шлюза
-// страница берёт из terminal/gateway_url.js.
+// страница берёт из gateway_url.js.
 const own = [...html.matchAll(/<script[^>]*\bsrc="([^"]+)"[^>]*><\/script>/gi)]
   .map(m => fs.readFileSync(path.resolve(path.dirname(input.page), m[1]), 'utf8'));
 const inline = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]);

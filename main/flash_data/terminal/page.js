@@ -1,6 +1,6 @@
 /* Сборка страницы терминала: xterm, DOM, WebSocket, таймеры и localStorage
  * браузера подключаются к TerminalSession. Логики здесь нет — она в
- * session.js и gateway_url.js. */
+ * session.js и ../gateway_url.js. */
 
 /* WebSocket браузера в виде, который ждёт TerminalSession */
 function openBrowserSocket(url, h) {
