@@ -172,7 +172,10 @@ VALUE_CASES = [
 async def test_values_by_class(page, gw):
     dev = await open_modbus(page, gw)
     for kind, regs, addr, text in VALUE_CASES:
-        dev.regs = dict(regs)
+        dev.regs, dev.default = {}, 0x1111      # сначала другое значение: случай не проходит «сам»
+        await refresh(page)
+        assert await cell(page, addr) != text, f"{regs} ({kind}): метка совпала с ожиданием"
+        dev.regs, dev.default = dict(regs), 0
         await refresh(page)
         assert await cell(page, addr) == text, f"{regs} ({kind})"
 
@@ -298,19 +301,28 @@ async def test_write_enum_from_select(page, gw):
 
 async def test_write_modbus_exception_reported(page, gw):
     dev = await open_modbus(page, gw)
+    dev.only = {20}
     dev.error = 2
     await write(page, 20, "1")
-    await page.wait_for_function(MSG_IS, arg="Ошибка записи 20: код 2 (1)")
+    await page.wait_for_function(MSG_IS, arg="Ошибка записи 20: недопустимый адрес (CV 2)")
 
 
+# Кадр исключения (ERR 1 + CV) — от прибора или от драйвера шлюза; ERR без CV — отказ до линии.
 @pytest.mark.parametrize("answer, why", [
-    ({"ERR": 4}, "прибор не ответил (ERR 4)"),              # так прошивка сообщает о молчании прибора
+    ({"ADR": 7, "FN": 6, "CV": 11, "RA": 20, "RC": 0, "ERR": 1, "RD": []},
+     "прибор не ответил (CV 11)"),                          # так прошивка сообщает о молчании прибора
+    ({"ERR": 1, "CV": 10}, "путь к прибору недоступен (CV 10)"),
+    ({"ERR": 1, "CV": 99}, "исключение Modbus (CV 99)"),
+    ({"ERR": 1, "CV": "x"}, "исключение Modbus (CV x)"),
+    ({"ERR": 3}, "запрос не собран драйвером (ERR 3)"),
+    ({"ERR": 4}, "нет ответа за время ожидания (ERR 4)"),
     ({"ERR": 5}, "порт занят (ERR 5)"),
     ({"ERR": 9}, "ошибка шлюза (ERR 9)"),
     ({"ERR": {}}, "ошибка шлюза (ERR ?)"),
 ])
 async def test_write_refused_by_gateway_reported(page, gw, answer, why):
     dev = await open_modbus(page, gw)
+    dev.only = {20}
     dev.answer = answer
     await write(page, 20, "1")
     await page.wait_for_function(MSG_IS, arg=f"Ошибка записи 20: {why}")
@@ -327,10 +339,20 @@ async def test_failed_reread_shows_question_mark_not_guess(page, gw):
     dev = await open_modbus(page, gw, {20: 100})
     await refresh(page)
     assert await cell(page, 20) == "10.0 Гц"
+    dev.only = {20}
     dev.read_answer = {"ERR": 5}
     await write(page, 20, "25.5")
     await page.wait_for_function(MSG_IS, arg="Регистр 20 записан, но не перечитан: порт занят (ERR 5)")
     assert dev.writes[-1] == (20, [255])
+    assert await cell(page, 20) == "?"
+
+
+async def test_short_reread_reason_is_no_data(page, gw):
+    dev = await open_modbus(page, gw, {20: 100})
+    dev.only = {20}
+    dev.read_answer = {"ADR": 7, "FN": 3, "CV": 0, "RA": 20, "RC": 0, "ERR": 0, "RD": []}
+    await write(page, 20, "25.5")
+    await page.wait_for_function(MSG_IS, arg="Регистр 20 записан, но не перечитан: ответ без данных")
     assert await cell(page, 20) == "?"
 
 
@@ -352,11 +374,11 @@ async def test_command_writes_its_steps(page, gw):
 
 async def test_command_step_refused_reported(page, gw):
     dev = await open_modbus(page, gw)
-    dev.answer = {"ERR": 4}
+    dev.error = 11
     await page.click("#commands button:has-text('Сброс')")
     await page.wait_for_function(
         "document.getElementById('cmd-msg').textContent === "
-        "'Шаг не выполнен (адрес 19), прибор не ответил (ERR 4)'")
+        "'Шаг не выполнен (адрес 19), прибор не ответил (CV 11)'")
 
 
 # ── фаззинг ──────────────────────────────────────────────────────────────────

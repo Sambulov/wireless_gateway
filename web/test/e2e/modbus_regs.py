@@ -8,9 +8,12 @@
 
     regs = ModbusRegs(gw, {10: 1234})
     regs.error = 2          # следующие ответы — исключение Modbus с этим кодом
-    regs.answer = {"ERR": 4}            # ответ как есть: отказ шлюза (send_mb_error;
-                                        # 4 — прибор не ответил, так прошивка сообщает о молчании)
+    regs.error = 11         # молчание прибора: так его отдаёт драйвер шлюза (ModBus.c, 0x0B)
+    regs.answer = {"ERR": 5}            # ответ как есть: отказ шлюза до линии (send_mb_error)
     regs.read_answer = {"ERR": 5}       # то же, только на чтение (FN 3)
+    regs.only = {20}                    # error/answer/read_answer — только для этих RA,
+                                        # фоновый опрос остальных идёт как обычно
+    regs.default = 0x1111               # слово по адресам, которых нет в regs
     regs.status = protocol.STA_NO_HANDLER   # отказ ядра: STA вместо ARG
     regs.silent = True      # не отвечать вовсе (молчит сам шлюз)
     regs.shape = fn         # ответ на чтение — через fn(out) → out (RD не массив…)
@@ -30,6 +33,8 @@ class ModbusRegs:
         self.requests, self.reads, self.writes, self.configs = [], [], [], []
         self.error = None
         self.answer = self.read_answer = self.status = None
+        self.only = None
+        self.default = 0
         self.silent = False
         self.shape = None
         gw.route(f"uart{port}.modbus", self._modbus)
@@ -48,18 +53,19 @@ class ModbusRegs:
             await req.status(self.status)
             return
         fn, ra, rvc = a.get("FN"), a.get("RA", 0), a.get("RVC", 0)
-        if self.answer is not None or (fn == 3 and self.read_answer is not None):
+        hit = self.only is None or ra in self.only
+        if hit and (self.answer is not None or (fn == 3 and self.read_answer is not None)):
             if fn == 3:
                 self.reads.append((ra, rvc))
             await req.respond(self.answer if self.answer is not None else self.read_answer)
             return
         out = {"ADR": a.get("ADR"), "FN": fn, "CV": 0, "RA": ra, "RC": 0, "ERR": 0, "RD": []}
-        if self.error is not None:
+        if self.error is not None and hit:
             await req.respond({**out, "ERR": 1, "CV": self.error})
             return
         if fn == 3:
             self.reads.append((ra, rvc))
-            out["RD"] = [self.regs.get(ra + i, 0) for i in range(rvc)]
+            out["RD"] = [self.regs.get(ra + i, self.default) for i in range(rvc)]
             out["RC"] = rvc
             if self.shape:
                 out = self.shape(out)

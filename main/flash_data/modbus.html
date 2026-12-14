@@ -442,18 +442,24 @@ function failed(res) {
     return !res || !!res.ERR || (res.STA !== undefined && res.STA !== STA_OK);
 }
 
-/* Почему вызов не удался — для сообщения. ERR с CV — исключение Modbus от
- * прибора (send_mb_frame); ERR без CV — отказ шлюза (send_mb_error, MB_ERR_*). */
-const MB_ERR_TEXT = { 1: 'нет памяти', 2: 'неверный запрос', 3: 'порт не запущен',
-                      4: 'прибор не ответил', 5: 'порт занят' };
+/* Почему вызов не удался — для сообщения. ERR с CV — кадр исключения Modbus
+ * (send_mb_frame): код от прибора или от драйвера шлюза — молчание прибора
+ * драйвер сам отдаёт исключением 0x0B по истечении AWT (ModBus.c). ERR без
+ * CV — отказ шлюза до линии (send_mb_error, MB_ERR_* в apih_modbus.c). */
+const MB_EXC_TEXT = { 1: 'функция не поддерживается', 2: 'недопустимый адрес',
+                      3: 'недопустимое значение', 4: 'сбой прибора', 5: 'принято, выполняется',
+                      6: 'прибор занят', 10: 'путь к прибору недоступен', 11: 'прибор не ответил' };
+const MB_ERR_TEXT = { 1: 'нет памяти', 2: 'неверный запрос', 3: 'запрос не собран драйвером',
+                      4: 'нет ответа за время ожидания', 5: 'порт занят' };
 function whyFailed(res) {
     if (!res) return 'нет ответа';
     const show = v => (typeof v === 'number' || typeof v === 'string') ? String(v) : '?';
     if (res.ERR) {
-        if (res.CV !== undefined) return `код ${show(res.CV)} (${show(res.ERR)})`;
+        if (res.CV !== undefined) return `${MB_EXC_TEXT[res.CV] || 'исключение Modbus'} (CV ${show(res.CV)})`;
         return `${MB_ERR_TEXT[res.ERR] || 'ошибка шлюза'} (ERR ${show(res.ERR)})`;
     }
-    return `шлюз отказал (${show(res.STA)})`;
+    if (res.STA !== undefined && res.STA !== STA_OK) return `шлюз отказал (${show(res.STA)})`;
+    return 'ответ без данных';
 }
 
 function wsSend(fid, arg, timeout = 4000) {
