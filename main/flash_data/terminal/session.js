@@ -30,6 +30,14 @@ if (typeof module !== 'undefined') {
 }
 
 const STA_EXECUTING = '0x00000001';
+const PORTS = 3;                        /* uart0..uart2, как в списке портов */
+
+/* Номер порта из списка или сохранённого: не число или не из списка — uart2.
+ * Number.isInteger, а не `|| 2`: номер uart0 — ноль, то есть ложное значение. */
+function portOf(value) {
+    const p = parseInt(value, 10);
+    return (Number.isInteger(p) && p >= 0 && p < PORTS) ? p : 2;
+}
 
 class TerminalSession {
     constructor({ view, openSocket, timers, storage, random = Math.random, log = console }) {
@@ -119,11 +127,9 @@ class TerminalSession {
         this.view.focus();
     }
 
-    /* Порт выбирается только ДО подключения. Number.isInteger, а не `|| 2`:
-     * номер uart0 — ноль, то есть ложное значение. */
+    /* Порт выбирается только ДО подключения. */
     selectPort(value) {
-        const sel = parseInt(value, 10);
-        this.port = Number.isInteger(sel) ? sel : 2;
+        this.port = portOf(value);
         this.showChannel();
     }
 
@@ -157,8 +163,7 @@ class TerminalSession {
             /* Порт 0 — законное значение (uart0), поэтому проверяем на undefined,
              * а не на «ложность»: иначе сохранённый uart0 не восстанавливался. */
             if (saved.port !== undefined && saved.port !== null) {
-                const p = parseInt(saved.port, 10);
-                this.port = Number.isInteger(p) ? p : 2;
+                this.port = portOf(saved.port);
                 this.view.setPortSelect(this.port);
             }
         } else {
@@ -383,6 +388,10 @@ class TerminalSession {
                         this.reconnectAttempt = 0;
                         this.timers.clearTimeout(this.resubscribeTimer);
                         this.setState('подключено', 'ok');
+                    } else if (!this.isRegistered) {
+                        /* Отказ видно в подвале; переподписка через 3 с идёт дальше. */
+                        const sta = (typeof packet.STA === 'string') ? packet.STA : '?';
+                        this.setState(`приём не подписан (STA ${sta}), повторяю`, 'err');
                     }
                     return;
                 }
@@ -406,6 +415,12 @@ class TerminalSession {
      * на других настройках, и разбирать их будет нечем. Показываем новые
      * настройки, обновляем списки и отключаемся с причиной в подвале. */
     handleConfig(cfg) {
+        /* Не настройки порта (поле не того типа или вне набора) — показать как
+         * есть, с «?», но не ставить в списки и не считать чужой сменой. */
+        if (!UartSettings.valid(cfg)) {
+            this.view.setCfgState(UartSettings.format(cfg));
+            return;
+        }
         if (UartSettings.same(this.applied, cfg)) {
             this.view.setCfgState(UartSettings.format(cfg));
             return;

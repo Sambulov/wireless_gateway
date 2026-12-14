@@ -145,13 +145,13 @@
 
 </div>
 
+<script src="gateway_url.js"></script>
 <script>
 /* ═══════════════════════════════════════════════════════════════════════════
  *  Универсальный интерпретатор карт регистров (modbus-regmap/1.0)
  *  Карты лежат на устройстве в /regmaps/*.jsonc, спецификация — tools/regmap/FORMAT.md
  * ═══════════════════════════════════════════════════════════════════════════ */
 
-const WS_PORT = (location.port === '8080') ? '8081' : 81;  // под QEMU WS проброшен на 8081
 const REGMAP_DIR = '/regmaps';
 
 /* ── JSONC: комментарии и висячие запятые ─────────────────────────────────── */
@@ -260,7 +260,9 @@ function decodeBcd(raw, nibbles) {
     for (const n of nibbles) {
         shift -= n * 4;
         const part = (raw >> shift) & ((1 << (n * 4)) - 1);
-        text += (text ? '.' : '') + part.toString(16).padStart(n, '0');
+        const digits = part.toString(16).padStart(n, '0');
+        if (/[a-f]/.test(digits)) return '?';     /* тетрада больше 9 — не BCD */
+        text += (text ? '.' : '') + digits;
     }
     return text;
 }
@@ -343,28 +345,95 @@ function fmtEng(reg, value) {
     const v = reg.value || {};
     const dec = v.decimals !== undefined ? v.decimals
               : (v.scale && v.scale < 1 ? (v.scale <= 0.01 ? 2 : 1) : 0);
+    if (!Number.isFinite(value)) return '?';      /* NaN и ±∞ из f32/f64 */
     let text = Number(value).toFixed(dec);
     if (v.format) text = v.format.replace(/\{X\}/g, text).replace(/\{Y\}/g, '');
     return text + (v.unit ? ' ' + v.unit : '');
 }
 
-function clampRaw(reg, raw) {
-    const bits = typeWords(reg) * 16;
-    const signed = (TYPES[reg.type] || [2, false])[1] === true;
-    if (signed) return Math.max(-(2 ** (bits - 1)), Math.min(2 ** (bits - 1) - 1, Math.round(raw)));
-    return Math.max(0, Math.min(2 ** bits - 1, Math.round(raw)));
+/* ── Запись: значение → слова, без догадок ─────────────────────────────────
+ * Ничего не обрезается и не заворачивается: вне диапазона — отказ с причиной.
+ * Целые округляются до шага масштаба (иначе не записать), и записанное
+ * значение называется в сообщении; float пишется как есть. */
+
+const F32_MAX = 3.4028234663852886e38;
+/* Число для сообщения: целое — как есть (2^53 и больше не округлять до
+ * 12 знаков — получилось бы другое число), дробное — без хвоста double. */
+const numText = x => !Number.isFinite(x) ? (x < 0 ? '−∞' : '∞')
+                   : Number.isInteger(x) ? String(x) : String(+x.toPrecision(12));
+const isBcd = reg => reg.type === 'bcd' || !!reg.bcd;
+const bcdDigits = reg => (reg.bcd || [4]).reduce((a, b) => a + b, 0);
+
+/* Сырые границы целого типа — точно, в BigInt: 2**64-1 в double не представимо. */
+function rawBounds(reg) {
+    if (isBcd(reg)) return { lo: 0n, hi: 10n ** BigInt(bcdDigits(reg)) - 1n };
+    const bits = BigInt(typeWords(reg) * 16);
+    return (TYPES[reg.type] || [2, false])[1] === true
+        ? { lo: -(1n << (bits - 1n)), hi: (1n << (bits - 1n)) - 1n }
+        : { lo: 0n, hi: (1n << bits) - 1n };
 }
 
-/* Инженерное значение → слова регистров */
-function encodeRegister(map, reg, value) {
+/* Что можно записать, в инженерных единицах: диапазон типа (с масштабом и
+ * смещением, отрицательный масштаб меняет края местами), суженный границами
+ * карты (min/max, *_from). */
+function writeRange(reg) {
     const v = reg.value || {};
-    const scale = v.scale === undefined ? 1 : v.scale;
-    const raw = clampRaw(reg, (value - (v.offset || 0)) / scale);
-    if (reg.type === 'bcd') return [raw & 0xffff];
+    const scale = v.scale === undefined ? 1 : v.scale, offset = v.offset || 0;
+    const kind = (TYPES[reg.type] || [2, false])[1];
+    let rlo, rhi;
+    if (kind === 'f') {
+        rhi = reg.type === 'f32' ? F32_MAX : Number.MAX_VALUE; rlo = -rhi;
+    } else {
+        const b = rawBounds(reg);
+        rlo = Number(b.lo); rhi = Number(b.hi);
+    }
+    let [lo, hi] = [rlo * scale + offset, rhi * scale + offset].sort((a, b) => a - b);
+    const lim = limitsOf(reg);
+    if (lim.min !== undefined) lo = Math.max(lo, lim.min);
+    if (lim.max !== undefined) hi = Math.min(hi, lim.max);
+    return { lo, hi };
+}
+
+/* Инженерное значение → {words, written} или {error}. */
+function encodeWrite(map, reg, value) {
+    const v = reg.value || {};
+    const scale = v.scale === undefined ? 1 : v.scale, offset = v.offset || 0;
+    const unit = v.unit ? ' ' + v.unit : '';
+    const num = numText;
+    const kind = (TYPES[reg.type] || [2, false])[1];
+    if (!Number.isFinite(value)) return { error: 'Некорректное значение' };
+    if (!scale) return { error: `Регистр ${reg.addr}: в карте масштаб 0 — записать нельзя` };
+    /* BCD пишется только простой: одно поле до 4 цифр в одном слове, без
+     * масштаба и словаря — для остального формат ввода не совпал бы с показом
+     * («12.34» у полей [2,2], словарь сравнивает сырое слово). */
+    if (isBcd(reg) && (typeWords(reg) !== 1 || (reg.bcd && reg.bcd.length !== 1) || bcdDigits(reg) > 4
+                       || scale !== 1 || offset || reg.enum || reg.enum_from))
+        return { error: `Регистр ${reg.addr}: запись BCD с полями, масштабом или словарём не поддерживается` };
+    const { lo, hi } = writeRange(reg);
+    /* Допуск — только на десятичную арифметику масштаба у целых; float пишется
+     * как есть и сверяется строго. */
+    const tol = x => kind === 'f' ? 0 : Math.abs(x) * 1e-12 + 1e-9;
+    const outside = x => x < lo - tol(lo) || x > hi + tol(hi);
+    const range = `${num(lo)}…${num(hi)}${unit}`;
+    if (outside(value)) return { error: `Значение ${value} вне диапазона ${range}` };
+
+    let raw = (value - offset) / scale, written = value;
+    if (kind !== 'f') {
+        raw = Math.round(raw);
+        if (!Number.isSafeInteger(raw))
+            return { error: `Значение ${value} не записать точно: в регистре было бы ${raw}, `
+                          + `а точно представимы целые до 2^53` };
+        const b = rawBounds(reg);
+        written = raw * scale + offset;
+        if (BigInt(raw) < b.lo || BigInt(raw) > b.hi || outside(written))
+            return { error: `Значение ${value} после округления до шага ${scale} — ${num(written)}${unit}, `
+                          + `вне диапазона ${range}` };
+    }
+    if (isBcd(reg))           /* десятичные цифры по тетраде: 1234 → 0x1234 */
+        return { words: [parseInt(String(raw).padStart(bcdDigits(reg), '0'), 16)], written };
+
     const order = reg.byte_order || map.transport.byte_order || 'ABCD';
-    const bytesLen = (TYPES[reg.type] || [2, false])[0];
-    const buf = new ArrayBuffer(bytesLen);
-    const dv = new DataView(buf);
+    const dv = new DataView(new ArrayBuffer((TYPES[reg.type] || [2, false])[0]));
     switch (reg.type) {
         case 'f32': dv.setFloat32(0, raw); break;
         case 'f64': dv.setFloat64(0, raw); break;
@@ -375,8 +444,10 @@ function encodeRegister(map, reg, value) {
         case 'u32': dv.setUint32(0, raw); break;
         default: dv.setUint16(0, raw);
     }
-    const bytes = Array.from(new Uint8Array(buf));
-    return reverseOrder(bytesToWords(bytes), order).map(w => w & 0xffff);
+    const words = reverseOrder(bytesToWords(Array.from(new Uint8Array(dv.buffer))), order);
+    /* f32 хранит не всё, что введено: называем то, что легло в регистр. */
+    return { words: words.map(w => w & 0xffff),
+             written: reg.type === 'f32' ? dv.getFloat32(0) * scale + offset : written };
 }
 
 /* ── Состояние ───────────────────────────────────────────────────────────── */
@@ -404,7 +475,7 @@ const PORT_FID = {
 /* ── WebSocket к шлюзу ───────────────────────────────────────────────────── */
 
 function wsConnect() {
-    ws = new WebSocket(`ws://${location.hostname}:${WS_PORT}/api`);
+    ws = new WebSocket(gatewayUrl(location));
     ws.onopen = () => {
         setWs(true);
         /* Карту перечитываем только когда её ещё нет: на неровной связи
@@ -430,6 +501,35 @@ function setWs(ok) {
     $('ws-status').className = 'badge ' + (ok ? 'ok' : 'err');
     $('ws-status').textContent = ok ? 'связь есть' : 'нет связи';
     if (!ok) { connected = false; setPollBadge(false); }
+}
+
+/* Неудача вызова: нет ответа, ошибка Modbus/каркаса (ERR) или статус-отказ.
+ * STA "0x00000000" — успех: sys.files шлёт его в каждом ответе. */
+const STA_OK = '0x00000000';
+function failed(res) {
+    return !res || !!res.ERR || (res.STA !== undefined && res.STA !== STA_OK);
+}
+
+/* Почему вызов не удался — для сообщения. ERR с CV — кадр исключения Modbus
+ * (send_mb_frame): код от прибора или от драйвера шлюза — молчание прибора
+ * драйвер сам отдаёт исключением 0x0B по истечении AWT (ModBus.c). ERR без
+ * CV — отказ шлюза до линии (send_mb_error, MB_ERR_* в apih_modbus.c). */
+const MB_EXC_TEXT = { 1: 'функция не поддерживается', 2: 'недопустимый адрес',
+                      3: 'недопустимое значение', 4: 'сбой прибора', 5: 'принято, выполняется',
+                      6: 'прибор занят', 10: 'путь к прибору недоступен', 11: 'прибор не ответил' };
+const MB_ERR_TEXT = { 1: 'нет памяти', 2: 'неверный запрос', 3: 'запрос не собран драйвером',
+                      4: 'нет ответа за время ожидания', 5: 'порт занят' };
+function whyFailed(res) {
+    if (!res) return 'нет ответа';
+    const show = v => (typeof v === 'number' || typeof v === 'string') ? String(v) : '?';
+    if (res.ERR) {
+        /* hasOwn: код "constructor" не должен найти метод Object */
+        const text = (t, k) => (typeof k === 'number' && Object.hasOwn(t, k)) ? t[k] : null;
+        if (res.CV !== undefined) return `${text(MB_EXC_TEXT, res.CV) || 'исключение Modbus'} (CV ${show(res.CV)})`;
+        return `${text(MB_ERR_TEXT, res.ERR) || 'ошибка шлюза'} (ERR ${show(res.ERR)})`;
+    }
+    if (res.STA !== undefined && res.STA !== STA_OK) return `шлюз отказал (${show(res.STA)})`;
+    return 'ответ без данных';
 }
 
 function wsSend(fid, arg, timeout = 4000) {
@@ -464,7 +564,7 @@ async function withRetry(what, tries, fn) {
 async function loadMapList() {
     const sel = $('map-sel');
     const res = await withRetry('Список карт', 4, () => wsSend('sys.files', { PATH: REGMAP_DIR }, 8000));
-    if (!res || res.ERR || res.STA) {
+    if (failed(res)) {
         sel.innerHTML = '<option>— карты не найдены —</option>';
         msg('conn-msg', `Не удалось прочитать каталог ${REGMAP_DIR}. `
             + 'Проверьте связь и нажмите «Подключить».', 'err');
@@ -718,7 +818,7 @@ async function pollOnce() {
             const t_sent = performance.now();
             const res = await wsSend(fid, { AWT: 600, FN: 3, ADR: adr, RA: ra, RVC: rc });
             noteResponse(performance.now() - t_sent);
-            if (!res || !res.RD || !res.RD.length) return;
+            if (!res || !Array.isArray(res.RD) || !res.RD.length) return;
             answered++;
             const words = res.RD.map(toWord);
             for (let j = 0; j < words.length; j++) {
@@ -882,11 +982,27 @@ function fmtBytes(n) {
 }
 
 /* API отдаёт значения RD десятичными числами, но документация обещает
- * шестнадцатеричные строки — принимаем оба вида. */
+ * шестнадцатеричные строки — принимаем оба вида. Не слово (вне 0..65535, не
+ * целое, мусор) — null: такой регистр показывается «?», а не обрезанным числом. */
 function toWord(v) {
-    if (typeof v === 'number') return v & 0xffff;
-    const s = String(v).trim();
-    return parseInt(s, s.startsWith('0x') || s.startsWith('0X') ? 16 : 10) & 0xffff;
+    let n = null;
+    if (typeof v === 'number') n = v;
+    else if (typeof v === 'string') {
+        const s = v.trim();
+        if (/^0x[0-9a-f]+$/i.test(s)) n = parseInt(s, 16);
+        else if (/^\d+$/.test(s)) n = parseInt(s, 10);
+    }
+    return (Number.isInteger(n) && n >= 0 && n <= 0xffff) ? n : null;
+}
+
+const badWords = words => words.some(w => w === null);
+
+/* Декодировать, если значению можно верить: слова — слова, число — конечное.
+ * null — показать «?» (NaN/±∞ из f32/f64 не проходят и в перечисления, и в границы). */
+function decodeSafe(reg, words) {
+    if (!words || badWords(words)) return null;
+    const d = decodeRegister(map, reg, words);
+    return (d.raw !== null && !Number.isFinite(d.raw)) ? null : d;
 }
 
 function msg(id, text, cls) {
@@ -983,8 +1099,8 @@ function updateValues() {
         refs.val.className = 'val' + (stale ? ' stale' : '');
         paintValue(refs.val, reg, words);
         /* Поле ввода не подменяем, пока с ним работают */
-        if (refs.input && document.activeElement !== refs.input && words) {
-            const dec = decodeRegister(map, reg, words);
+        const dec = (refs.input && document.activeElement !== refs.input) ? decodeSafe(reg, words) : null;
+        if (dec) {
             if (dec.raw !== null && !refs.input.dataset.touched) {
                 refs.input.value = refs.input.tagName === 'SELECT'
                     ? dec.raw : +toEng(reg, dec.raw).toFixed(4);
@@ -1013,7 +1129,8 @@ function valueText(reg, words) {
                 : (reg.value && reg.value.min !== undefined ? reg.value.min : null);
         return d !== null ? `≈ ${d}` : '—';
     }
-    const dec = decodeRegister(map, reg, words);
+    const dec = decodeSafe(reg, words);
+    if (!dec) return '?';
     if (dec.bits) return dec.bits.map(b => b.text).join('; ');
     if (dec.raw === null) return dec.text;
     const en = reg.enum ? resolveEnum(map, reg.enum)
@@ -1022,7 +1139,7 @@ function valueText(reg, words) {
         const hit = en.find(e => e.v === dec.raw);
         return hit ? hit.t : String(dec.raw);
     }
-    if (reg.bcd) return decodeBcd(dec.raw, reg.bcd);
+    if (isBcd(reg)) return decodeBcd(dec.raw, reg.bcd || [4]);
     return fmtEng(reg, toEng(reg, dec.raw));
 }
 
@@ -1032,7 +1149,8 @@ function refreshAlarms() {
         const reg = regIndex.get(a.addr);
         const words = state.get(a.addr);
         if (!el || !words || !reg) continue;
-        const dec = decodeRegister(map, reg, words);
+        const dec = decodeSafe(reg, words);
+        if (!dec) { el.textContent = '?'; el.className = ''; continue; }
         const en = resolveEnum(map, a.enum) || resolveEnum(map, reg.enum);
         const hit = (en && dec.raw !== null) ? en.find(e => e.v === dec.raw) : null;
         el.textContent = hit ? hit.t : (dec.raw !== null ? String(dec.raw) : dec.text);
@@ -1045,9 +1163,8 @@ function limitsOf(reg) {
     const resolve = ref => {
         if (!ref || ref.addr === undefined) return undefined;
         const src = regIndex.get(ref.addr), w = src && state.get(src.addr);
-        if (!w) return undefined;
-        const d = decodeRegister(map, src, w);
-        return d.raw === null ? undefined : toEng(src, d.raw);
+        const d = decodeSafe(src, w);
+        return (!d || d.raw === null) ? undefined : toEng(src, d.raw);
     };
     return {
         min: v.min !== undefined ? v.min : resolve(v.min_from),
@@ -1073,7 +1190,7 @@ function writeCell(reg) {
     const en = reg.enum ? resolveEnum(map, reg.enum)
              : reg.enum_from ? resolveEnum(map, (regIndex.get(reg.enum_from.addr) || {}).enum) : null;
     const words = state.get(reg.addr);
-    const dec = words ? decodeRegister(map, reg, words) : null;
+    const dec = decodeSafe(reg, words);
 
     let input;
     if (en) {
@@ -1114,29 +1231,38 @@ function writeCell(reg) {
 }
 
 async function writeRegister(reg, value) {
-    if (isNaN(value)) { msg('conn-msg', 'Некорректное значение', 'err'); return; }
+    const enc = encodeWrite(map, reg, value);
+    if (enc.error) { msg('conn-msg', enc.error, 'err'); return; }
+    const words = enc.words;
     const port = parseInt($('port-sel').value, 10);
     const fid = PORT_FID[port].read;
     const adr = parseInt($('mb-addr').value, 10) || 1;
-    const words = encodeRegister(map, reg, value);
     /* FN6: значение передаётся в RVC; FN16: количество в RVC, данные — массив
      * чисел в RD (API принимает именно числа, строки превратились бы в нули). */
     const arg = { AWT: 800, FN: words.length > 1 ? 16 : 6, ADR: adr, RA: reg.addr,
                   RVC: words.length > 1 ? words.length : words[0] };
     if (words.length > 1) arg.RD = words;
     const res = await wsSend(fid, arg, 3000);
-    if (!res || res.ERR || res.STA) {
-        const why = !res ? 'нет ответа' : res.STA ? `шлюз отказал (${res.STA})` : `код ${res.CV} (${res.ERR})`;
-        msg('conn-msg', `Ошибка записи ${reg.addr}: ${why}`, 'err');
+    if (failed(res)) {
+        msg('conn-msg', `Ошибка записи ${reg.addr}: ${whyFailed(res)}`, 'err');
         return;
     }
-    msg('conn-msg', `Регистр ${reg.addr} записан: ${value}${reg.value && reg.value.unit ? ' ' + reg.value.unit : ''}`, 'ok');
-    state.delete(reg.addr);          /* перечитаем именно этот регистр */
-    needFull = false;
-    await pollOnce();
-    const after = state.get(reg.addr);
-    if (after) msg('conn-msg', `Регистр ${reg.addr} записан и перечитан: `
-        + valueText(reg, after), 'ok');
+    /* Записанное (после округления до шага) остаётся в итоговом сообщении:
+     * промежуточное затёрлось бы перечиткой. */
+    const said = `Регистр ${reg.addr} записан: ${numText(enc.written)}`
+        + `${reg.value && reg.value.unit ? ' ' + reg.value.unit : ''}`;
+    msg('conn-msg', said, 'ok');
+    /* Перечитываем именно этот регистр: обычный такт читает только
+     * изменяемые, и уставка без этого осталась бы со старым значением.
+     * Не перечитался — «?»: старое значение уже не верно, а «≈ min» — догадка. */
+    const n = typeWords(reg);
+    const back = await wsSend(fid, { AWT: 600, FN: 3, ADR: adr, RA: reg.addr, RVC: n });
+    const ok = !failed(back) && Array.isArray(back.RD) && back.RD.length >= n;
+    state.set(reg.addr, ok ? back.RD.slice(0, n).map(toWord) : new Array(n).fill(null));
+    stateTs.set(reg.addr, Date.now());
+    updateValues();
+    if (ok) msg('conn-msg', `${said}, перечитан: ${valueText(reg, state.get(reg.addr))}`, 'ok');
+    else msg('conn-msg', `${said}, но не перечитан: ${whyFailed(back)}`, 'warn');
 }
 
 function renderAlarms() {
@@ -1176,19 +1302,36 @@ async function runCommand(cmd) {
     const port = parseInt($('port-sel').value, 10);
     const fid = PORT_FID[port].read;
     const adr = parseInt($('mb-addr').value, 10) || 1;
+    /* Значения шагов — слова из карты; не слово — команду не начинаем вовсе,
+     * а не пишем обрезанное (& 0xffff) или половину шагов. */
+    const isWord = x => Number.isInteger(x) && x >= 0 && x <= 0xffff;
+    for (const step of cmd.steps || []) {
+        if (!step.write) continue;
+        const w = step.write;
+        const vals = Array.isArray(w.value) ? w.value : [w.value];
+        const bad = vals.findIndex(x => !isWord(x));
+        const why = !isWord(w.addr) ? `адрес ${JSON.stringify(w.addr)} — не 0…65535`
+                  : 'value_from' in w ? `шаг (адрес ${w.addr}) с value_from — страница его не поддерживает`
+                  : !('value' in w) ? `шаг (адрес ${w.addr}) без значения`
+                  : !vals.length ? `шаг (адрес ${w.addr}) с пустым списком значений`
+                  : bad >= 0 ? `шаг (адрес ${w.addr}) со значением ${JSON.stringify(vals[bad]) ?? 'undefined'} — не слово 0…65535`
+                  : null;
+        if (why) {
+            msg('cmd-msg', `Команда «${cmd.name || cmd.id}» не выполнена: в карте ${why}`, 'err');
+            return;
+        }
+    }
     for (const step of cmd.steps || []) {
         if (!step.write) continue;
         const w = step.write;
         const words = Array.isArray(w.value) ? w.value : [w.value];
         const arg = { AWT: 800, FN: words.length > 1 ? 16 : 6, ADR: adr, RA: w.addr,
-                      RVC: words.length > 1 ? words.length : (words[0] & 0xffff) };
+                      RVC: words.length > 1 ? words.length : words[0] };
         // значения — числами: строку шлюз в регистр не пишет (отказ ERR 2)
-        if (words.length > 1) arg.RD = words.map(x => x & 0xffff);
+        if (words.length > 1) arg.RD = words;
         const res = await wsSend(fid, arg, 3000);
-        // неудача: нет ответа, ошибка Modbus/каркаса (ERR) или отказ шлюза (STA)
-        if (!res || res.ERR || res.STA) {
-            const why = !res ? 'нет ответа' : res.STA ? `шлюз отказал (${res.STA})` : `код ${res.CV ?? res.ERR}`;
-            msg('cmd-msg', `Шаг не выполнен (адрес ${w.addr}), ${why}`, 'err');
+        if (failed(res)) {
+            msg('cmd-msg', `Шаг не выполнен (адрес ${w.addr}), ${whyFailed(res)}`, 'err');
             return;
         }
         if (step.delay_ms) await new Promise(r => setTimeout(r, step.delay_ms));
@@ -1213,7 +1356,7 @@ async function connectAndPoll() {
         SB: parseInt($('mb-sb').value, 10),
         WL: 1,
     });
-    if (!cfg || cfg.ERR || cfg.STA) { msg('conn-msg', 'Не удалось настроить UART шлюза', 'err'); return; }
+    if (failed(cfg)) { msg('conn-msg', 'Не удалось настроить UART шлюза', 'err'); return; }
     connected = true;
     setPollBadge(true);
     msg('conn-msg', `Опрос запущен: ${$('port-sel').selectedOptions[0].textContent}, `

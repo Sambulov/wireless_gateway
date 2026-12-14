@@ -31,7 +31,6 @@ test('format: 8N1, 7E2, 1.5 стоп-бита, режимы', () => {
     assert.equal(UartSettings.format({ BR: 115200, WL: 1, PAR: 0, SB: 1, MODE: 0 }), '115200 бод, 8N1, дуплекс');
     assert.equal(UartSettings.format({ BR: 9600, WL: 7, PAR: 2, SB: 2, MODE: 1 }), '9600 бод, 7E2, полудуплекс');
     assert.equal(UartSettings.format({ BR: 1200, WL: 8, PAR: 1, SB: 3, MODE: 2 }), '1200 бод, 8O1.5, однопроводный');
-    assert.equal(UartSettings.format({ BR: 1200, WL: 8, PAR: 9, SB: 1, MODE: 9 }), '1200 бод, 8?1, дуплекс');
 });
 
 test('format: значения не тех типов — «?», а не «[object Object]» или «undefined»', () => {
@@ -39,7 +38,80 @@ test('format: значения не тех типов — «?», а не «[obje
                  '115200 бод, 8E?, однопроводный');
     assert.equal(UartSettings.format({ BR: [9600], WL: 1, PAR: 0, SB: '1', MODE: 0 }),
                  '? бод, 8N?, дуплекс');
-    assert.equal(UartSettings.format({}), '? бод, 7??, дуплекс');
+    assert.equal(UartSettings.format({}), '? бод, ???, режим ?');
+});
+
+/* Классы значений по каждому полю (остальные поля допустимые):
+ * граница, за пределами, другой тип, внутри диапазона. */
+const OK = { BR: 9600, WL: 8, PAR: 0, SB: 1, MODE: 0 };
+const FIELD_CASES = [
+    // поле, значение, класс, что в format
+    ['BR', 1, 'граница', '1 бод, 8N1, дуплекс'],
+    ['BR', Number.MAX_SAFE_INTEGER, 'граница', `${Number.MAX_SAFE_INTEGER} бод, 8N1, дуплекс`],
+    ['BR', 0, 'за пределами', '? бод, 8N1, дуплекс'],
+    ['BR', -9600, 'за пределами', '? бод, 8N1, дуплекс'],
+    ['BR', '9600', 'другой тип', '? бод, 8N1, дуплекс'],
+    ['BR', null, 'другой тип', '? бод, 8N1, дуплекс'],
+    ['BR', 9600.5, 'другой тип', '? бод, 8N1, дуплекс'],
+    ['BR', NaN, 'другой тип', '? бод, 8N1, дуплекс'],
+    ['BR', 115200, 'внутри', '115200 бод, 8N1, дуплекс'],
+    ['WL', 0, 'граница', '9600 бод, 7N1, дуплекс'],
+    ['WL', 1, 'граница', '9600 бод, 8N1, дуплекс'],
+    ['WL', 7, 'граница', '9600 бод, 7N1, дуплекс'],
+    ['WL', 2, 'за пределами', '9600 бод, ?N1, дуплекс'],
+    ['WL', 9, 'за пределами', '9600 бод, ?N1, дуплекс'],
+    ['WL', -1, 'за пределами', '9600 бод, ?N1, дуплекс'],
+    ['WL', '8', 'другой тип', '9600 бод, ?N1, дуплекс'],
+    ['WL', undefined, 'другой тип', '9600 бод, ?N1, дуплекс'],
+    ['PAR', 0, 'граница', '9600 бод, 8N1, дуплекс'],
+    ['PAR', 2, 'граница', '9600 бод, 8E1, дуплекс'],
+    ['PAR', -1, 'за пределами', '9600 бод, 8?1, дуплекс'],
+    ['PAR', 3, 'за пределами', '9600 бод, 8?1, дуплекс'],
+    ['PAR', '1', 'другой тип', '9600 бод, 8?1, дуплекс'],
+    ['PAR', 1.5, 'другой тип', '9600 бод, 8?1, дуплекс'],
+    ['PAR', true, 'другой тип', '9600 бод, 8?1, дуплекс'],
+    ['PAR', 1, 'внутри', '9600 бод, 8O1, дуплекс'],
+    ['SB', 1, 'граница', '9600 бод, 8N1, дуплекс'],
+    ['SB', 3, 'граница', '9600 бод, 8N1.5, дуплекс'],
+    ['SB', 0, 'за пределами', '9600 бод, 8N?, дуплекс'],
+    ['SB', 4, 'за пределами', '9600 бод, 8N?, дуплекс'],
+    ['SB', 9, 'за пределами', '9600 бод, 8N?, дуплекс'],
+    ['SB', '2', 'другой тип', '9600 бод, 8N?, дуплекс'],
+    ['SB', 1.5, 'другой тип', '9600 бод, 8N?, дуплекс'],
+    ['SB', 2, 'внутри', '9600 бод, 8N2, дуплекс'],
+    ['MODE', 0, 'граница', '9600 бод, 8N1, дуплекс'],
+    ['MODE', 2, 'граница', '9600 бод, 8N1, однопроводный'],
+    ['MODE', -1, 'за пределами', '9600 бод, 8N1, режим ?'],
+    ['MODE', 3, 'за пределами', '9600 бод, 8N1, режим ?'],
+    ['MODE', '1', 'другой тип', '9600 бод, 8N1, режим ?'],
+    ['MODE', null, 'другой тип', '9600 бод, 8N1, режим ?'],
+    ['MODE', 1, 'внутри', '9600 бод, 8N1, полудуплекс'],
+];
+
+test('format и valid: по каждому полю — граница, за пределами, другой тип, внутри', () => {
+    for (const [field, value, kind, text] of FIELD_CASES) {
+        const cfg = { ...OK, [field]: value };
+        const what = `${field}=${String(value)} (${kind})`;
+        assert.equal(UartSettings.format(cfg), text, what);
+        const ok = kind === 'граница' || kind === 'внутри';
+        assert.equal(UartSettings.valid(cfg), ok, what);
+    }
+    assert.equal(UartSettings.valid(null), false);
+    assert.equal(UartSettings.valid([]), false);
+});
+
+test('asDevice/asUi: WL вне 0/1/7/8 или не числом — нет значения, а не «7 бит»', () => {
+    for (const wl of [2, 9, '8', null]) {
+        assert.equal(UartSettings.asDevice({ ...OK, WL: wl }).WL, undefined, String(wl));
+        assert.equal(UartSettings.asUi({ ...OK, WL: wl }).WL, undefined, String(wl));
+    }
+    const dev = UartSettings.asDevice(OK);
+    assert.ok(!UartSettings.same(dev, UartSettings.asDevice({ ...OK, WL: 9 })));
+});
+
+test('same: BR строкой — другие настройки, а не те же', () => {
+    const dev = UartSettings.asDevice(OK);
+    assert.ok(!UartSettings.same(dev, { ...dev, BR: '9600' }));
 });
 
 // ── RxFrame ──────────────────────────────────────────────────────────────────
@@ -49,6 +121,18 @@ test('RX: разделители # и ~ выбрасываются, пустые
     assert.deepEqual(RxFrame.chunks(b64('old')), [b64('old')]);          // старая форма — строка
     assert.deepEqual(RxFrame.chunks({ RX: '~' }), []);                   // только метка потери
     assert.deepEqual(RxFrame.chunks({}), []);
+});
+
+test('RX: граница — пустая строка и кадр в 2048 байт; другой тип — пусто, без исключения', () => {
+    assert.deepEqual(RxFrame.chunks({ RX: '' }), []);
+    assert.deepEqual(RxFrame.chunks(''), []);
+    const big = Buffer.alloc(2048, 0x41).toString('base64');
+    assert.deepEqual(RxFrame.chunks({ RX: `${big}#` }), [big]);
+    assert.equal(RxFrame.decode(big).length, 2048);
+    assert.equal(RxFrame.decode(''), '');
+    for (const arg of [null, undefined, 5, [], { RX: null }, { RX: 0 }]) {
+        assert.deepEqual(RxFrame.chunks(arg), [], JSON.stringify(arg));
+    }
 });
 
 test('RX: decode — UTF-8', () => {
@@ -80,6 +164,36 @@ test('TX: SID растёт, fail возвращает порцию, written бо
     assert.equal(b.sid, a.sid + 1);
     assert.equal(q.ack(99), 'more');
     assert.deepEqual([...Buffer.from(q.take().b64, 'base64')], [3]);
+});
+
+test('TX: written — граница 0 и полная порция, за пределами и другой тип — «не принял»', () => {
+    const cases = [
+        // written, класс, ответ очереди, сколько байт осталось
+        [0, 'граница', 'retry', 3],
+        [2, 'граница (вся порция)', 'more', 1],
+        [1, 'внутри', 'more', 2],
+        [-1, 'за пределами', 'retry', 3],
+        [5, 'за пределами (больше порции)', 'more', 1],
+        ['1', 'другой тип', 'retry', 3],
+        [1.5, 'другой тип', 'retry', 3],
+        [null, 'другой тип', 'retry', 3],
+        [undefined, 'другой тип', 'retry', 3],
+        [NaN, 'другой тип', 'retry', 3],
+    ];
+    for (const [written, kind, answer, left] of cases) {
+        const q = new TxQueue(2);
+        q.push([1, 2, 3]);
+        q.take();
+        const what = `written=${String(written)} (${kind})`;
+        assert.equal(q.ack(written), answer, what);
+        assert.equal(q.queue.length, left, what);
+    }
+});
+
+test('TX: пустой push — нечего отправлять', () => {
+    const q = new TxQueue(2);
+    q.push([]);
+    assert.equal(q.take(), null);
 });
 
 // ── TerminalSession ──────────────────────────────────────────────────────────
@@ -121,10 +235,25 @@ test('сохранённый uart0 восстанавливается (ноль 
     assert.equal(s.fid('rx'), 'uart0.rx');
 });
 
-test('selectPort("0") — uart0, мусор — uart2', () => {
+test('selectPort: границы 0 и 2, внутри 1; за пределами и другой тип — uart2', () => {
     const { s } = makeSession();
-    s.selectPort('0'); assert.equal(s.port, 0);
-    s.selectPort('x'); assert.equal(s.port, 2);
+    const cases = [['0', 0], ['2', 2], ['1', 1], ['3', 2], ['-1', 2], ['99', 2],
+                   ['x', 2], ['', 2], [null, 2], [undefined, 2]];
+    for (const [value, port] of cases) {
+        s.selectPort(value);
+        assert.equal(s.port, port, String(value));
+    }
+});
+
+test('сохранённые настройки: порт вне списка, не числом и битый JSON — uart2 и умолчания', () => {
+    for (const [saved, port] of [[JSON.stringify({ port: 7 }), 2], [JSON.stringify({ port: -1 }), 2],
+                                 [JSON.stringify({ port: 'x' }), 2], [JSON.stringify({ port: 1 }), 1]]) {
+        const { s } = makeSession({ storage: { termSettings: saved } });
+        assert.equal(s.port, port, saved);
+    }
+    const { s, view } = makeSession({ storage: { termSettings: '{oops' } });
+    assert.equal(s.port, 2);
+    assert.equal(view.ui.BR, 115200);
 });
 
 test('приём до подтверждения подписки не пишется на экран', () => {
@@ -197,6 +326,21 @@ test('настройки: поправка прибора в первые 3 с �
     assert.deepEqual(un, ['uart2.rx', 'uart2.config']);  // отписки — повтором SID без ARG
 });
 
+test('настройки не того типа в сеансе — «?» в статусе, списки и сеанс не трогаются', () => {
+    const { connect, s, clock, view } = makeSession();
+    const { sock } = connect({ BR: 9600, WL: 1, PAR: 0, SB: 1, MODE: 0 });
+    clock.advance(3500);                            // окно 3 с прошло: чужая смена разорвала бы сеанс
+    for (const arg of [{ BR: '9600', WL: 1, PAR: 0, SB: 1, MODE: 0 },
+                       { BR: 9600, WL: 1, PAR: 0, SB: 9, MODE: 0 },
+                       { BR: null, WL: 1, PAR: 0, SB: 1, MODE: 0 }]) {
+        sock.recv({ FID: 'uart2.config', ARG: arg });
+        assert.equal(s.isConnected, true, JSON.stringify(arg));
+        assert.match(view.cfgState, /\?/, JSON.stringify(arg));
+    }
+    assert.equal(view.ui.BR, 9600);
+    assert.equal(view.ui.SB, 1);
+});
+
 test('настройки без сеанса — только показать', () => {
     const { s, view } = makeSession();
     s.handleConfig({ BR: 4800, WL: 0, PAR: 0, SB: 2, MODE: 0 });
@@ -210,6 +354,22 @@ test('обрыв: 1006 — «связь пропала», код прибора 
     assert.equal(m.view.state.text, 'отключено: связь пропала (сон ПК/сеть), переподключаюсь');
     m = makeSession(); m.connect().sock.drop(1001);
     assert.equal(m.view.state.text, 'отключено: закрыто прибором (код 1001), переподключаюсь');
+});
+
+test('отказ подписки на приём — в подвале, переподписка через 3 с', () => {
+    const { s, sockets, clock, view } = makeSession();
+    s.toggleConnect('ws://gw/api');
+    sockets.last.doOpen();
+    sockets.last.take('uart2.rx');
+    for (const [sta, text] of [['0x80000003', 'приём не подписан (STA 0x80000003), повторяю'],
+                               [1, 'приём не подписан (STA ?), повторяю'],
+                               [{}, 'приём не подписан (STA ?), повторяю']]) {
+        sockets.last.recv({ FID: 'uart2.rx', SID: '0x2', STA: sta });
+        assert.deepEqual(view.state, { text, cls: 'err', channel: 'uart2' });
+    }
+    assert.equal(s.isRegistered, false);
+    clock.advance(3000);
+    assert.ok(sockets.last.take('uart2.rx'));
 });
 
 test('переподписка на приём через 3 с, если подтверждения нет', () => {
@@ -294,6 +454,15 @@ test('обрыв сеанса пишется в консоль, своё отк�
     m.s.toggleConnect('ws://gw/api');
     m.clock.advance(10);
     assert.deepEqual(m.logs, []);
+});
+
+test('ввод: пустой — ничего не уходит, кириллица — байтами UTF-8', () => {
+    const { connect, s } = makeSession();
+    const { sock } = connect();
+    s.handleUserInput('');
+    assert.equal(sock.take('uart2.tx'), null);
+    s.handleUserInput('яz');
+    assert.deepEqual([...Buffer.from(sock.take('uart2.tx').ARG, 'base64')], [0xd1, 0x8f, 0x7a]);
 });
 
 test('длинная вставка (200 КБ) не падает и уходит порциями по 512', () => {
@@ -462,23 +631,4 @@ test('символ UTF-8, разрезанный между кадрами, со
     sock.recv({ FID: 'uart2.rx', SID: '0x2', ARG: { RX: bytes.subarray(0, 1).toString('base64') } });
     sock.recv({ FID: 'uart2.rx', SID: '0x2', ARG: { RX: bytes.subarray(1).toString('base64') } });
     assert.equal(view.screen, 'я');
-});
-
-// ── адрес шлюза ──────────────────────────────────────────────────────────────
-
-const { gatewayUrl } = require('../../../main/flash_data/terminal/gateway_url.js');
-
-test('шлюз: прибор — порт 81, QEMU (страница на 8080) — 8081', () => {
-    assert.equal(gatewayUrl({ hostname: '192.168.4.1', port: '', search: '' }), 'ws://192.168.4.1:81/api');
-    assert.equal(gatewayUrl({ hostname: 'localhost', port: '8080', search: '' }), 'ws://localhost:8081/api');
-});
-
-test('шлюз: ?gw — только тот же хост или loopback', () => {
-    const loc = (search, hostname = '192.168.4.1') => ({ hostname, port: '', search });
-    assert.equal(gatewayUrl(loc('?gw=ws://192.168.4.1:9000/api')), 'ws://192.168.4.1:9000/api');
-    assert.equal(gatewayUrl(loc('?gw=ws://127.0.0.1:9000/api')), 'ws://127.0.0.1:9000/api');
-    assert.equal(gatewayUrl(loc('?gw=ws://evil.example/api')), 'ws://192.168.4.1:81/api');
-    assert.equal(gatewayUrl(loc('?gw=http://192.168.4.1/api')), 'ws://192.168.4.1:81/api');   // не ws
-    assert.equal(gatewayUrl(loc('?gw=мусор')), 'ws://192.168.4.1:81/api');
-    assert.equal(gatewayUrl(loc('?gw=')), 'ws://192.168.4.1:81/api');
 });

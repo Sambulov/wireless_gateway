@@ -1,0 +1,70 @@
+// Карта для e2e modbus.html: по регистру на каждый способ показа значения.
+{
+  "format": "modbus-regmap/1.0",
+  "device": { "id": "test.t1", "vendor": "Test", "model": "T1" },
+  "transport": {
+    "protocol": "modbus-rtu",
+    "defaults": { "address": 7, "baud": 19200, "parity": "even", "stopbits": 1 },
+    "limits": { "max_regs_per_read": 16, "max_regs_per_write": 16 },
+    "byte_order": "ABCD",
+    "register_base": 0,
+    "functions": { "read": 3, "write_one": 6, "write_many": 16 }
+  },
+  "enums": {
+    "test.mode": [ { "v": 0, "t": "стоп" }, { "v": 1, "t": "пуск" } ]
+  },
+  "groups": [
+    {
+      "id": "A", "name": "Значения", "order": 0,
+      "registers": [
+        { "addr": 10, "name": "U16", "type": "u16", "access": "R", "volatile": true },
+        { "addr": 11, "name": "S16", "type": "s16", "access": "R", "volatile": true },
+        { "addr": 12, "name": "U32", "type": "u32", "access": "R", "volatile": true },
+        { "addr": 14, "name": "U32 CDAB", "type": "u32", "byte_order": "CDAB", "access": "R", "volatile": true },
+        { "addr": 16, "name": "F32", "type": "f32", "access": "R", "volatile": true, "value": { "decimals": 2 } },
+        { "addr": 18, "name": "Частота", "type": "u16", "access": "R", "volatile": true,
+          "value": { "scale": 0.1, "unit": "Гц" } },
+        { "addr": 19, "name": "Режим", "type": "u16", "access": "RW", "enum": "test.mode" },
+        { "addr": 20, "name": "Уставка", "type": "u16", "access": "RW",
+          "value": { "scale": 0.1, "unit": "Гц", "min": 0, "max": 500 } },
+        { "addr": 21, "name": "Большое", "type": "u32", "access": "RW" },
+        { "addr": 23, "name": "Флаги", "type": "bits", "access": "R", "volatile": true,
+          "bits": [ { "mask": 1, "name": "Авария" }, { "mask": 6, "name": "Ступень" } ] },
+        { "addr": 24, "name": "Версия", "type": "u16", "access": "R", "bcd": [2, 2] },
+        { "addr": 25, "name": "Имя", "type": "string", "count": 2, "access": "R" }
+      ]
+    },
+    {
+      "id": "B", "name": "Прочее", "order": 1,
+      "registers": [ { "addr": 40, "name": "Другое", "type": "u16", "access": "R" } ]
+    },
+    {
+      "id": "C", "name": "Запись по типам", "order": 2,
+      "registers": [
+        { "addr": 50, "name": "S16", "type": "s16", "access": "RW" },
+        { "addr": 51, "name": "F32", "type": "f32", "access": "RW", "value": { "decimals": 2 } },
+        { "addr": 53, "name": "S32 обратный", "type": "s32", "access": "RW",
+          "value": { "scale": -0.5, "offset": 100, "decimals": 1 } },
+        { "addr": 55, "name": "U64", "type": "u64", "access": "RW" },
+        { "addr": 59, "name": "BCD", "type": "bcd", "access": "RW" },
+        { "addr": 60, "name": "Предел", "type": "u16", "access": "R" },
+        { "addr": 61, "name": "До предела", "type": "u16", "access": "RW", "value": { "max_from": { "addr": 60 } } },
+        { "addr": 62, "name": "Режим (копия)", "type": "u16", "access": "R", "enum_from": { "addr": 19 } },
+        { "addr": 63, "name": "Шаг 0.3", "type": "u16", "access": "RW",
+          "value": { "scale": 0.3, "max": 500, "decimals": 1 } },
+        { "addr": 64, "name": "F32 масштаб", "type": "f32", "access": "RW",
+          "value": { "scale": 0.1, "offset": 100, "decimals": 2 } },
+        { "addr": 66, "name": "F64", "type": "f64", "access": "RW", "value": { "decimals": 3 } },
+        { "addr": 70, "name": "S64", "type": "s64", "access": "RW" },
+        { "addr": 74, "name": "BCD поля", "type": "bcd", "access": "RW", "bcd": [2, 2] },
+        { "addr": 75, "name": "BCD масштаб", "type": "bcd", "access": "RW", "value": { "scale": 0.1 } }
+      ]
+    }
+  ],
+  "alarms": [ { "addr": 10, "name": "Код аварии" } ],
+  "commands": [
+    { "id": "reset", "name": "Сброс", "steps": [ { "write": { "addr": 19, "value": 0 } } ] },
+    { "id": "bad", "name": "Не слово", "steps": [ { "write": { "addr": 19, "value": 0 } },
+                                                  { "write": { "addr": 20, "value": 70000 } } ] }
+  ]
+}

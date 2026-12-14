@@ -17,6 +17,7 @@
 #include "transport.h"
 #include "ws_transport.h"
 #include "ws_msg.h"
+#include "ws_out.h"
 #include "platform.h"
 
 #define GW_LOG_MODULE GW_LOG_WS
@@ -92,31 +93,16 @@ typedef struct {
      *   3) data == NULL, length == STREAM — поток таких выдач до break_sending.
      * Заголовок кадра пишется в запас перед выданным указателем, поэтому полезная
      * нагрузка не копируется ни в одном режиме. */
-    uint8_t  hdr[10];
-    uint32_t hdr_len;        /* заголовок кадра WS (режим 1) */
-    uint32_t hdr_off;
-    const uint8_t *tx_data;  /* данные: чужой блок (1) или наш буфер (2,3) */
-    uint32_t tx_len;
-    uint32_t tx_off;
+    /* Сам исходящий поток — кадр данных и управляющий кадр, частичная запись,
+     * граница кадров, детектор «не принимает» — в ws_out (хост-тестируемый);
+     * здесь только режим и буфер выдачи. */
+    ws_out_t out;
     uint8_t  tx_mode;        /* 0 — свободно, 1 — zero-copy, 2 — выдача, 3 — поток */
     uint32_t tx_expected;    /* сколько обещано издателю (2,3) */
     uint32_t tx_given;       /* сколько уже отдано (2,3) */
     uint8_t *tx_buf;         /* наш буфер под выдачу: запас + данные */
-    uint32_t out_since;      /* когда кадр начат — для решения «клиент пропал» */
-    uint8_t  out_pending;    /* в буфере есть недописанное */
     uint8_t  tx_dead;        /* клиент не принимает: отправку прекратили */
     uint16_t out_dropped;    /* сколько кадров отброшено за время занятости */
-    /* Ожидающий управляющий кадр (PONG/CLOSE): строится в задаче httpd из
-     * ws_httpd_control_frame, отправляется ТАКТОМ транспорта под ws_frame_lock —
-     * вместе с кадрами данных. Прямая запись из задачи httpd другим путём
-     * (httpd_ws_send_frame_async) вклинивалась бы в середину идущего кадра данных
-     * и рассыпала поток клиента («invalid opcode»). */
-    uint8_t  ctrl_pending;
-    uint8_t  ctrl_buf[2 + WS_CONTROL_PAYLOAD_MAX_LEN];
-    uint32_t ctrl_len;
-    uint32_t ctrl_off;           /* сколько байт управляющего кадра уже ушло */
-    uint32_t ctrl_since;         /* тик постановки или последнего прогресса */
-    uint8_t  close_after;        /* ответ CLOSE ждёт, пока допишется PONG */
     /* Адрес КЛИЕНТА на момент открытия (getpeername): по нему видно, что fd всё
      * ещё наша WS-сессия. Номер fd переиспользуется, и запись/закрытие «по fd» из
      * чужой задачи могли ударить по живому клиенту или по сокету страницы. */
@@ -270,6 +256,12 @@ static void conn_close_session(ws_transport_conn_t *conn, const char *reason);
 
 /* --- Служебное ------------------------------------------------------------ */
 
+/* Запись для ws_out: без ожидания (stall 0) — сколько сокет принял. */
+static int conn_write(void *ctx, const uint8_t *data, uint32_t len) {
+    ws_transport_conn_t *conn = (ws_transport_conn_t *)ctx;
+    return web_server_write(conn->module->server, conn->fd, (const char *)data, len, 0);
+}
+
 static uint32_t notify_event(ws_transport_conn_t *conn, const transport_event_trigger_t *ev) {
     /* Возврат — сколько подписчиков событие получило: ноль — обслуживать некому. */
     ws_transport_module_t *m = (conn != NULL) ? conn->module : NULL;
@@ -354,16 +346,8 @@ static void session_free_ctx(void *ctx) {
     platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
     free(conn->tx_buf);
     conn->tx_buf      = NULL;
-    conn->tx_data     = NULL;
-    conn->tx_len      = 0;
-    conn->tx_off      = 0;
-    conn->hdr_len     = 0;
-    conn->hdr_off     = 0;
     conn->tx_mode     = 0;
-    conn->out_pending = 0;
-    conn->ctrl_pending = 0;
-    conn->ctrl_off     = 0;
-    conn->close_after  = 0;
+    ws_out_reset(&conn->out);
     /* Сокет больше не наш — httpd мог отдать его новому соединению: -1 не даёт
      * позднему закрытию закрыть ЧУЖОЙ сокет. */
     conn->fd = -1;
@@ -406,10 +390,8 @@ static void link_event_handler(void *event_trigger, void *sender, void *context)
  * API цикл чужого объекта знать незачем. Стек здесь свой (4 КБ), поэтому разбор
  * сообщения идёт в этой задаче, а не в задаче веб-сервера (там оставалось 360
  * байт из 4096 — замерено на приборе). */
-static int  out_flush(ws_transport_conn_t *conn);
 static void ws_out_pump(ws_transport_module_t *m);
 static void tx_offer(ws_transport_conn_t *conn);
-static int  ws_frame_header(uint8_t *hdr, uint32_t len, uint8_t opcode);
 
 static void ws_httpd_poll(const void *self) {
     ws_transport_module_t *m = (ws_transport_module_t *)self;
@@ -537,17 +519,12 @@ static uint8_t ws_conn_flush_once(ws_transport_module_t *m, ws_transport_conn_t 
          * мёртвому соединению. tx_buf доедает conn_release/session_free_ctx. */
         platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
         uint32_t gen = conn->gen;
-        uint8_t had = (conn->hdr_len || conn->tx_len || (conn->tx_mode != 0));
-        const uint8_t *lost_ptr = (conn->tx_mode == 1) ? conn->tx_data : NULL;
-        uint32_t lost_len = (conn->tx_mode == 1) ? conn->tx_len : 0;
+        uint8_t had = ws_out_busy(&conn->out) || (conn->tx_mode != 0);
+        const uint8_t *lost_ptr = (conn->tx_mode == 1) ? ws_out_data(&conn->out) : NULL;
+        uint32_t lost_len = (conn->tx_mode == 1) ? ws_out_data_len(&conn->out) : 0;
         conn->tx_dead = 1;
-        conn->hdr_len = 0;
-        conn->hdr_off = 0;
-        conn->tx_data = NULL;
-        conn->tx_len  = 0;
-        conn->tx_off  = 0;
+        ws_out_drop(&conn->out);
         conn->tx_mode = 0;
-        conn->out_pending = 0;
         platform_mutex_give(ws_frame_lock);
         if(had) {
             /* Издатель ждёт завершения кадра: без события его очередь стоит
@@ -573,19 +550,11 @@ static uint8_t ws_conn_flush_once(ws_transport_module_t *m, ws_transport_conn_t 
 
     platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
     uint32_t gen = conn->gen;
-    done_ptr = conn->tx_data;
-    done_len = conn->tx_len;
-    {
-        uint32_t before = conn->hdr_off + conn->tx_off;
-        int rc = out_flush(conn);
-        if(rc < 0 || (((conn->hdr_off + conn->tx_off) == before) &&
-                      ((uint32_t)(now - conn->out_since) > dead_ticks))) {
-            dead = 1;
-        } else if((conn->hdr_off + conn->tx_off) > before) {
-            conn->out_since = now;          /* прогресс есть — отсчёт заново */
-        }
-    }
-    if(!dead && (conn->hdr_len == 0) && (conn->tx_len == 0)) {
+    done_ptr = ws_out_data(&conn->out);
+    done_len = ws_out_data_len(&conn->out);
+    ws_out_result_t res = ws_out_flush(&conn->out, conn_write, conn, now, dead_ticks);
+    dead = (res == WS_OUT_DEAD);
+    if(res == WS_OUT_DONE || (res == WS_OUT_IDLE)) {
         /* Кадр ушёл целиком. В режиме zero-copy сообщаем издателю, что его блок
          * больше не нужен (по этому указателю он находит свой кадр). */
         if(conn->tx_mode == 1) {
@@ -625,56 +594,23 @@ static uint8_t ws_conn_flush_once(ws_transport_module_t *m, ws_transport_conn_t 
     return 0;
 }
 
-/* Отправить ожидающий управляющий кадр (PONG/CLOSE), если он стоит в дескрипторе.
- * Только на границе кадров данных: текущий кадр ещё не начат (ни байта заголовка
- * и тела не ушло) — он может быть уже поставлен begin_send, это не мешает. Запись
- * частичная (сокет полон) — досылается со смещения на следующих тактах, а данные
- * этого соединения до конца управляющего кадра не стартуют (см. ws_out_pump):
- * иначе байты данных легли бы внутрь PONG/CLOSE («invalid opcode» на клиенте).
- * Возврат: CTRL_IDLE — данные можно слать, CTRL_BLOCKS — управляющий кадр ещё
- * не дописан и держит данные, CTRL_DEAD — сокет сломан или клиент не принимает
- * дольше dead_ticks (тот же детектор, что у данных: пока кадр держит данные,
- * ws_conn_flush_once не зовётся). */
-#define CTRL_IDLE   0
-#define CTRL_BLOCKS 1
-#define CTRL_DEAD   2
-static uint8_t ws_conn_ctrl_flush(ws_transport_conn_t *conn, uint32_t now, uint32_t dead_ticks) {
-    if((conn == NULL) || (conn->fd < 0)) return CTRL_IDLE;
+/* Дослать управляющий кадр (PONG/CLOSE) — правила в ws_out.h: только на
+ * границе кадров данных; начатый держит данные до конца; свой детектор «не
+ * принимает». fd «не наш» — кадр бросается: писать его некуда. */
+static ws_out_ctrl_result_t ws_conn_ctrl_flush(ws_transport_conn_t *conn, uint32_t now,
+                                               uint32_t dead_ticks) {
+    if((conn == NULL) || (conn->fd < 0)) return WS_OUT_CTRL_IDLE;
     uint8_t ours = conn_is_ours(conn);            /* fd мог уйти другому сокету */
-    uint8_t dead = 0;
     platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
-    uint8_t at_boundary = (conn->hdr_off == 0) && (conn->tx_off == 0);
-    if(conn->ctrl_pending && !ours) {
-        conn->ctrl_pending = 0;                   /* писать некуда */
-        conn->ctrl_off     = 0;
-        conn->close_after  = 0;
-    } else if(conn->ctrl_pending && at_boundary) {
-        int rc = web_server_write(conn->module->server, conn->fd,
-                                  (const char *)conn->ctrl_buf + conn->ctrl_off,
-                                  conn->ctrl_len - conn->ctrl_off, 0);
-        if(rc < 0) {
-            dead = 1;
-        } else if(rc > 0) {
-            conn->ctrl_off  += (uint32_t)rc;
-            conn->ctrl_since = now;
-        } else if((uint32_t)(now - conn->ctrl_since) > dead_ticks) {
-            dead = 1;                             /* клиент не принимает */
-        }
-        if(!dead && (conn->ctrl_off >= conn->ctrl_len)) {
-            conn->ctrl_pending = 0;
-            conn->ctrl_off     = 0;
-            if(conn->close_after) {               /* CLOSE ждал конца PONG */
-                conn->close_after  = 0;
-                conn->ctrl_len     = (uint32_t)ws_frame_header(conn->ctrl_buf, 0, 0x8);
-                conn->ctrl_pending = 1;
-                conn->ctrl_since   = now;
-            }
-        }
+    ws_out_ctrl_result_t r;
+    if(!ours) {
+        ws_out_ctrl_drop(&conn->out);
+        r = WS_OUT_CTRL_IDLE;
+    } else {
+        r = ws_out_ctrl_flush(&conn->out, conn_write, conn, now, dead_ticks);
     }
-    uint8_t blocks = conn->ctrl_pending && at_boundary;
     platform_mutex_give(ws_frame_lock);
-    if(dead) return CTRL_DEAD;
-    return blocks ? CTRL_BLOCKS : CTRL_IDLE;
+    return r;
 }
 
 static void ws_out_pump(ws_transport_module_t *m) {
@@ -689,15 +625,15 @@ static void ws_out_pump(ws_transport_module_t *m) {
 
         /* Управляющий кадр идёт впереди данных, но на границе кадров; пока он
          * не дописан, данные этого соединения ждут. */
-        uint8_t ctrl = ws_conn_ctrl_flush(conn, platform_tick(), dead_ticks);
-        if(ctrl == CTRL_DEAD) {
+        ws_out_ctrl_result_t ctrl = ws_conn_ctrl_flush(conn, platform_tick(), dead_ticks);
+        if(ctrl == WS_OUT_CTRL_DEAD) {
             conn_close_session(conn, "клиент не принимает управляющий кадр");
             continue;
         }
-        if(ctrl == CTRL_BLOCKS) continue;
+        if(ctrl == WS_OUT_CTRL_BLOCKS) continue;
 
         for(int round = 0; round < WS_TX_FRAMES_PER_CYCLE; round++) {
-            if(!conn->hdr_len && !conn->tx_len) {
+            if(!ws_out_busy(&conn->out)) {
                 /* Нечего досылать: если издатель ждёт буфер — выдаём его. */
                 if((conn->tx_mode == 2) || (conn->tx_mode == 3)) tx_offer(conn);
                 break;
@@ -811,18 +747,13 @@ static transport_result_t ws_httpd_break_sending(const void *self) {
 
     platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
     uint32_t gen = conn->gen;
-    had = (conn->hdr_len || conn->tx_len || (conn->tx_mode != 0));
-    done_ptr = (conn->tx_mode == 1) ? conn->tx_data : NULL;
-    done_len = (conn->tx_mode == 1) ? conn->tx_len : 0;
+    had = ws_out_busy(&conn->out) || (conn->tx_mode != 0);
+    done_ptr = (conn->tx_mode == 1) ? ws_out_data(&conn->out) : NULL;
+    done_len = (conn->tx_mode == 1) ? ws_out_data_len(&conn->out) : 0;
 
-    conn->hdr_len = 0;
-    conn->hdr_off = 0;
-    conn->tx_data = NULL;
-    conn->tx_len  = 0;
-    conn->tx_off  = 0;
+    ws_out_drop(&conn->out);
     conn->tx_mode = 0;
     conn->tx_given = 0;
-    conn->out_pending = 0;
     free(conn->tx_buf);
     conn->tx_buf = NULL;
     platform_mutex_give(ws_frame_lock);
@@ -836,81 +767,11 @@ static transport_result_t ws_httpd_break_sending(const void *self) {
     return TRANSPORT_OK;
 }
 
-/* Заголовок кадра WebSocket (сервер не маскирует, RFC 6455 §5.2).
- * Возврат — длина заголовка. */
-static int ws_frame_header(uint8_t *hdr, uint32_t len, uint8_t opcode) {
-    int n = 0;
-    hdr[n++] = (uint8_t)(0x80 | opcode);          /* FIN + тип */
-    if(len <= 125) {
-        hdr[n++] = (uint8_t)len;
-    } else if(len <= 0xFFFF) {
-        hdr[n++] = 126;
-        hdr[n++] = (uint8_t)(len >> 8);
-        hdr[n++] = (uint8_t)(len & 0xFF);
-    } else {
-        hdr[n++] = 127;
-        for(int shift = 56; shift >= 0; shift -= 8)
-            hdr[n++] = (uint8_t)(((uint64_t)len >> shift) & 0xFF);
-    }
-    return n;
-}
-
-/* Досылка начатого кадра. Возврат: 1 — кадр ушёл целиком, 0 — остаток ждёт места
- * в сокете, -1 — сокет сломан. Заголовок (если он отдельный) уходит первым. */
-static int out_flush(ws_transport_conn_t *conn) {
-    if((conn->hdr_off >= conn->hdr_len) && (conn->tx_off >= conn->tx_len)) return 1;
-    /* Ожидания нет: остаток досылает такт транспорта, а ждать в такте нельзя —
-     * задержка одного нечитающего клиента останавливает приём от всех. */
-    for (int i = 0; i < 32; i++) {
-        const char *p;
-        uint32_t left;
-        if(conn->hdr_off < conn->hdr_len) {
-            p    = (const char *)conn->hdr + conn->hdr_off;
-            left = conn->hdr_len - conn->hdr_off;
-        } else {
-            p    = (const char *)conn->tx_data + conn->tx_off;
-            left = conn->tx_len - conn->tx_off;
-        }
-        int rc = web_server_write(conn->module->server, conn->fd, p, left, 0);
-        if(rc < 0) return -1;
-        if(rc == 0) break;                  /* места в сокете больше нет */
-        if(conn->hdr_off < conn->hdr_len) conn->hdr_off += (uint32_t)rc;
-        else                              conn->tx_off  += (uint32_t)rc;
-        if((conn->hdr_off >= conn->hdr_len) && (conn->tx_off >= conn->tx_len)) break;
-    }
-    if((conn->hdr_off < conn->hdr_len) || (conn->tx_off < conn->tx_len)) return 0;
-    conn->hdr_len = 0;
-    conn->hdr_off = 0;
-    conn->tx_data = NULL;
-    conn->tx_len  = 0;
-    conn->tx_off  = 0;
-    conn->out_pending = 0;
-    return 1;
-}
-
-/* Начать кадр из ЧУЖОГО блока (режим zero-copy): данные не копируются, а живут у
- * издателя до TRANSFER_COMPLETE. Заголовок — свой маленький буфер. */
-static void tx_start_borrowed(ws_transport_conn_t *conn, const uint8_t *data, uint32_t length) {
-    conn->hdr_len = (uint32_t)ws_frame_header(conn->hdr, length, 0x1);   /* 0x1 — text */
-    conn->hdr_off = 0;
-    conn->tx_data = data;
-    conn->tx_len  = length;
-    conn->tx_off  = 0;
-    conn->out_since   = platform_tick();
-    conn->out_pending = 1;
-}
-
 /* Закончить кадр, который издатель заполнил в нашем буфере: заголовок встаёт в
  * запас перед данными, кадр уходит ОДНИМ непрерывным блоком. */
 static void tx_start_own(ws_transport_conn_t *conn, uint32_t fill) {
-    int hlen = ws_frame_header(conn->tx_buf, fill, 0x1);
-    conn->hdr_len = 0;
-    conn->hdr_off = 0;
-    conn->tx_data = conn->tx_buf;
-    conn->tx_len  = (uint32_t)hlen + fill;
-    conn->tx_off  = 0;
-    conn->out_since   = platform_tick();
-    conn->out_pending = 1;
+    int hlen = ws_out_header(conn->tx_buf, fill, 0x1);
+    ws_out_start_raw(&conn->out, conn->tx_buf, (uint32_t)hlen + fill, platform_tick());
 }
 
 /* Выдать издателю буфер под заполнение (режимы 2 и 3). Размер — сколько он ещё
@@ -975,19 +836,20 @@ static transport_result_t ws_httpd_begin_send(const void *self, const void *data
          * повторит тактом. Проверка и старт кадра — под замком: иначе такт
          * транспорта прочитает кадр наполовину записанным. */
         platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
-        if(conn->tx_dead || conn->hdr_len || conn->tx_len || (conn->tx_mode != 0)) {
+        if(conn->tx_dead || ws_out_busy(&conn->out) || (conn->tx_mode != 0)) {
             conn->out_dropped++;
             platform_mutex_give(ws_frame_lock);
             return TRANSPORT_BUSY;
         }
         conn->tx_mode = 1;
-        tx_start_borrowed(conn, (const uint8_t *)data, length);
+        /* zero-copy: тело не копируется, живёт у издателя до TRANSFER_COMPLETE */
+        ws_out_start_text(&conn->out, (const uint8_t *)data, length, platform_tick());
         platform_mutex_give(ws_frame_lock);
         return TRANSPORT_OK;
     }
 
     platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
-    if(conn->hdr_len || conn->tx_len || (conn->tx_mode != 0)) {
+    if(ws_out_busy(&conn->out) || (conn->tx_mode != 0)) {
         platform_mutex_give(ws_frame_lock);
         return TRANSPORT_BUSY;
     }
@@ -1130,34 +992,23 @@ static esp_err_t ws_httpd_control_frame(ws_transport_conn_t *conn, httpd_req_t *
          * («invalid opcode»). Поэтому кадр кладём в дескриптор, а отправит его
          * ТАКТ транспорта под ws_frame_lock, в очередь с кадрами данных. */
         uint8_t opcode = (f->type == HTTPD_WS_TYPE_PING) ? 0xA : 0x8;   /* PONG/CLOSE */
-        uint8_t frame[sizeof(conn->ctrl_buf)];
-        int hlen = ws_frame_header(frame, f->len, opcode);
-        if(f->len) memcpy(frame + hlen, payload, f->len);
 
-        /* В дескриптор — под замком и только если предыдущий управляющий кадр
-         * не пишется прямо сейчас (такт досылает его из ctrl_buf): начатый кадр
-         * дописывается, а ответ на новый PING можно и не давать (RFC 6455
-         * §5.5.3 — достаточно ответа на последний). */
         platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
-        if((opcode == 0x8) && !conn->ctrl_pending &&
-           (conn->hdr_off == 0) && (conn->tx_off == 0)) {
+        if((opcode == 0x8) && ws_out_close_now_ok(&conn->out)) {
             /* CLOSE: httpd сам помечает сессию закрытой (ws_close) и снимет её
              * сразу после этого обработчика — ответ из такта не успевал бы.
              * Пишем здесь: под замком кадра такт не пишет, а кадр данных не
              * начат — вклиниться не во что. Не ушёл целиком — не беда, сессия
              * всё равно закрывается. */
+            uint8_t frame[2 + WS_OUT_CTRL_PAYLOAD_MAX];
+            int hlen = ws_out_header(frame, f->len, opcode);
+            if(f->len) memcpy(frame + hlen, payload, f->len);
             web_server_write(conn->module->server, fd, (const char *)frame,
                              (size_t)hlen + f->len, 0);
-        } else if(!(conn->ctrl_pending && conn->ctrl_off)) {
-            memcpy(conn->ctrl_buf, frame, (size_t)hlen + f->len);
-            conn->ctrl_len     = (uint32_t)hlen + f->len;
-            conn->ctrl_off     = 0;
-            conn->ctrl_pending = 1;
-            conn->ctrl_since   = platform_tick();
-        } else if(opcode == 0x8) {
-            /* CLOSE отвечать обязательно (§5.5.1): уйдёт сразу за начатым
-             * кадром — без тела, кода статуса в ответе может и не быть. */
-            conn->close_after = 1;
+        } else {
+            /* В очередь управляющего кадра: начатый дописывается, PONG без
+             * ответа допустим, CLOSE уйдёт сразу за начатым (ws_out_ctrl_stage). */
+            ws_out_ctrl_stage(&conn->out, opcode, payload, f->len, platform_tick());
         }
         platform_mutex_give(ws_frame_lock);
     }

@@ -101,6 +101,9 @@
         .write-timing .wt-val   { font-family: monospace; color: #c9d1d9; font-size: 1.1em; }
         .write-timing .wt-val.wt-rtt { color: #79c0ff; font-weight: bold; font-size: 1.3em; }
         .write-timing .wt-val.wt-err { color: #f85149; }
+        .msg     { font-size: 0.85em; margin-top: 6px; color: #8b949e; }
+        .msg.ok  { color: #56d364; }
+        .msg.err { color: #f85149; }
     </style>
 </head>
 <body>
@@ -140,6 +143,7 @@
     <div id="poll-ts">
         <span>Опрос: <span id="poll-time">—</span></span>
         <span>RTT: <span id="rtt-val">—</span> мс</span>
+        <span id="poll-msg" class="msg"></span>
     </div>
 
     <h2>Конфигурация</h2>
@@ -229,8 +233,6 @@
             <div class="cfg-row">
                 <label>Биты данных</label>
                 <select id="uart-wl">
-                    <option value="5">5</option>
-                    <option value="6">6</option>
                     <option value="7">7</option>
                     <option value="8" selected>8</option>
                 </select>
@@ -251,6 +253,7 @@
                 </select>
             </div>
             <button class="btn" onclick="sendUartConfig()">Записать</button>
+            <div id="uart-msg" class="msg"></div>
         </div>
 
         <!-- Reset -->
@@ -282,7 +285,9 @@
             <span class="wt-val wt-rtt" id="wt-rtt">— мс</span>
         </div>
     </div>
+    <div id="cfg-msg" class="msg"></div>
 
+    <script src="gateway_url.js"></script>
     <script>
     // ── Register definitions ──────────────────────────────────────────────────
     // All measurement registers are float32 (2 consecutive uint16 words, big-endian)
@@ -347,11 +352,33 @@
     let ws = null;
     let pollTimer = null;
     let sidCounter = 1;
-    let _pollSentAt = 0;
+    let pollBusy = false;      // опрос ждёт ответа — следующий такт пропускается
+    let infoOk = false;        // сведения о приборе прочитаны
+    let writeBusy = false;     // запись ждёт ответа — вторую не начинаем
+    const pending = new Map(); // SID ("0x0000002a") → resolve: ответ находит свой запрос
 
-    function getFid()    { return document.getElementById('uart-sel').value; }
-    function getMbAddr() { return parseInt(document.getElementById('mb-addr').value) || 1; }
-    function nextSid()   { return sidCounter++ & 0xffff; }
+    const $ = id => document.getElementById(id);
+    function getFid() { return $('uart-sel').value; }
+    function nextSid() { return sidCounter++ & 0xffff; }
+
+    function msg(id, text, cls) {
+        const el = $(id);
+        el.textContent = text;
+        el.className = 'msg' + (cls ? ' ' + cls : '');
+    }
+
+    /* Целое из поля ввода в [lo, hi]; иначе — null и причина в сообщении.
+     * Ничего не подставляется: пустое или 0 — не «1 по умолчанию». */
+    function intField(id, name, lo, hi, msgId) {
+        const text = $(id).value.trim();
+        const v = Number(text);
+        if (text === '' || !Number.isInteger(v) || v < lo || v > hi) {
+            msg(msgId, `${name}: «${text}» — нужно целое ${lo}…${hi}`, 'err');
+            return null;
+        }
+        return v;
+    }
+    const getMbAddr = msgId => intField('mb-addr', 'MB адрес', 1, 247, msgId);
 
     // ── Build measurements table ──────────────────────────────────────────────
     const tbody = document.getElementById('meas-body');
@@ -372,7 +399,12 @@
     });
 
     // ── Float32 decoder ───────────────────────────────────────────────────────
+    /* Слово регистра — целое 0…65535; иначе null: показать «?», а не то, во что
+     * его молча превратил бы setUint16 (по модулю 65536, строка → 0). */
+    const word = x => (Number.isInteger(x) && x >= 0 && x <= 0xffff) ? x : null;
+
     function f32(hiWord, loWord) {
+        if (word(hiWord) === null || word(loWord) === null) return NaN;
         const buf  = new ArrayBuffer(4);
         const view = new DataView(buf);
         view.setUint16(0, hiWord, false);   // big-endian word order (ABCD)
@@ -381,31 +413,60 @@
     }
 
     // ── Render helper ─────────────────────────────────────────────────────────
+    /* NaN/±∞ и плохие слова — «?»: значение пришло, но показать его честно нельзя. */
     function renderVal(addr, value) {
         const el = document.getElementById(`val-${addr}`);
         if (!el) return;
-        el.textContent = isFinite(value) ? value.toFixed(3) : '—';
+        el.textContent = Number.isFinite(value) ? value.toFixed(3) : '?';
         el.classList.remove('flash');
         void el.offsetWidth;
         el.classList.add('flash');
     }
 
+    // ── Почему вызов не удался ────────────────────────────────────────────────
+    /* ERR с CV — кадр исключения Modbus: от прибора или от драйвера шлюза
+     * (молчание прибора — 0x0B по истечении AWT, ModBus.c). ERR без CV — отказ
+     * шлюза до линии (MB_ERR_* в apih_modbus.c). STA — отказ ядра API. */
+    const STA_OK = '0x00000000';
+    const MB_EXC_TEXT = { 1: 'функция не поддерживается', 2: 'недопустимый адрес',
+                          3: 'недопустимое значение', 4: 'сбой прибора', 5: 'принято, выполняется',
+                          6: 'прибор занят', 10: 'путь к прибору недоступен', 11: 'прибор не ответил' };
+    const MB_ERR_TEXT = { 1: 'нет памяти', 2: 'неверный запрос', 3: 'запрос не собран драйвером',
+                          4: 'нет ответа за время ожидания', 5: 'порт занят' };
+    const STA_TEXT = { '0x00000003': 'занят', '0x80000000': 'неверный запрос',
+                       '0x80000002': 'нет такой функции', '0x80000003': 'неверный аргумент',
+                       '0x80000005': 'таймаут', '0x8000000E': 'нет обработчика' };
+
+    function failed(res) {
+        return !res || !!res.ERR || (res.STA !== undefined && res.STA !== STA_OK);
+    }
+    function whyFailed(res) {
+        if (!res) return 'нет ответа';
+        const show = v => (typeof v === 'number' || typeof v === 'string') ? String(v) : '?';
+        /* hasOwn: код "constructor" не должен найти метод Object */
+        const text = (t, k) => ((typeof k === 'number' || typeof k === 'string') && Object.hasOwn(t, k)) ? t[k] : null;
+        if (res.ERR) {
+            if (res.CV !== undefined)
+                return `${typeof res.CV === 'number' && text(MB_EXC_TEXT, res.CV) || 'исключение Modbus'} (CV ${show(res.CV)})`;
+            return `${typeof res.ERR === 'number' && text(MB_ERR_TEXT, res.ERR) || 'ошибка шлюза'} (ERR ${show(res.ERR)})`;
+        }
+        if (res.STA !== undefined && res.STA !== STA_OK)
+            return `шлюз отказал: ${text(STA_TEXT, res.STA) || 'отказ'} (${show(res.STA)})`;
+        return 'ответ без данных';
+    }
+
     // ── WebSocket ─────────────────────────────────────────────────────────────
-    const WS_PORT = (window.location.port === '8080') ? '8081' : 81; // под QEMU WS проброшен на 8081
     function connect() {
-        ws = new WebSocket(`ws://${window.location.hostname}:${WS_PORT}/api`);
+        ws = new WebSocket(gatewayUrl(window.location));
         ws.onopen    = onOpen;
         ws.onclose   = onClose;
         ws.onerror   = () => {};
         ws.onmessage = onMsg;
     }
 
-    let _infoRequested = false;
-    let _writeSentAt   = 0;
-
     function onOpen() {
         setStatus(true);
-        _infoRequested = false;
+        infoOk = false;
         startPoll();  // measurements first — info is requested after first response
     }
 
@@ -415,20 +476,29 @@
         setTimeout(connect, 2000);
     }
 
+    /* Ответ находит свой запрос по SID: опрос, сведения и запись идут
+     * одновременно, и по RA/ERR их не различить. Отказ ядра (STA на верхнем
+     * уровне, без ARG) отдаётся тому же запросу. */
     function onMsg(evt) {
         let obj;
         try { obj = JSON.parse(evt.data); } catch { return; }
-        if (obj.FID !== getFid()) return;
-        const arg = obj.ARG;
-        if (_writeSentAt > 0 && arg && parseInt(arg.STA, 16) === 0x00000003) {
-            _writeSentAt = 0;
-            document.getElementById('wt-recv').textContent = fmtTime(new Date());
-            const el = document.getElementById('wt-rtt');
-            el.textContent = 'BUSY';
-            el.className = 'wt-val wt-err';
-            return;
-        }
-        handleResp(arg);
+        if (!obj || typeof obj !== 'object') return;
+        const done = pending.get(obj.SID);
+        if (!done) return;
+        pending.delete(obj.SID);
+        const arg = (obj.ARG && typeof obj.ARG === 'object') ? obj.ARG : {};
+        done(obj.STA !== undefined ? { STA: obj.STA } : arg);
+    }
+
+    function wsSend(fid, arg, timeout) {
+        return new Promise(resolve => {
+            if (!ws || ws.readyState !== WebSocket.OPEN) { resolve(null); return; }
+            const id = nextSid();
+            const key = '0x' + id.toString(16).padStart(8, '0');
+            const timer = setTimeout(() => { pending.delete(key); resolve(null); }, timeout);
+            pending.set(key, res => { clearTimeout(timer); resolve(res); });
+            ws.send(JSON.stringify({ FID: fid, SID: id, ARG: arg }));
+        });
     }
 
     function reconnect() {
@@ -443,115 +513,80 @@
         el.textContent = ok ? 'Подключено' : 'Нет соединения';
     }
 
-    function send(arg) {
-        if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-        ws.send(JSON.stringify({ FID: getFid(), SID: nextSid(), ARG: arg }));
-        return true;
-    }
-
     // ── Polling ───────────────────────────────────────────────────────────────
     const AWT = 150;  // ms — virtual device responds in ~10ms at 115200 baud
 
-    function poll() {
-        _pollSentAt = performance.now();
-        send({ FN: 3, ADR: getMbAddr(), RA: BATCH_START, RVC: BATCH_COUNT, AWT });
+    async function poll() {
+        if (pollBusy) return;
+        const adr = getMbAddr('poll-msg');
+        if (adr === null) return;
+        pollBusy = true;
+        const sentAt = performance.now();
         document.getElementById('poll-time').textContent = new Date().toLocaleTimeString();
+        const res = await wsSend(getFid(), { FN: 3, ADR: adr, RA: BATCH_START, RVC: BATCH_COUNT, AWT }, AWT + 1500);
+        pollBusy = false;
+        if (failed(res)) { msg('poll-msg', `Опрос: ${whyFailed(res)}`, 'err'); return; }
+        $('rtt-val').textContent = (performance.now() - sentAt).toFixed(1);
+        msg('poll-msg', '');
+        showMeasurements(Array.isArray(res.RD) ? res.RD : []);
+        if (!infoOk) readDeviceInfo(adr);
     }
 
     function startPoll() { poll(); pollTimer = setInterval(poll, 500); }
     function stopPoll()  { clearInterval(pollTimer); pollTimer = null; }
 
-    function readDeviceInfo() {
-        send({ FN: 3, ADR: getMbAddr(), RA: 60, RVC: 24, AWT });
+    /* Пришло меньше слов, чем запрошено, — недостающие значения «?»: их не
+     * прочитали, а старые уже не текущие. */
+    function showMeasurements(rd) {
+        MEAS.forEach(m => {
+            if (m.section) return;
+            const off = m.addr - BATCH_START;
+            renderVal(m.addr, off + 1 < rd.length ? f32(rd[off], rd[off + 1]) : NaN);
+        });
     }
 
-    // ── Response handler ──────────────────────────────────────────────────────
-    function handleResp(arg) {
-        if (!arg) return;
-        const start = arg.RA;
-
-        const isWriteResp = start === 300
-            || (_writeSentAt > 0 && arg.ERR && start !== BATCH_START && start !== 60);
-
-        if (isWriteResp && _writeSentAt > 0) {
-            const rtt = (performance.now() - _writeSentAt).toFixed(1);
-            _writeSentAt = 0;
-            document.getElementById('wt-recv').textContent = fmtTime(new Date());
-            const el = document.getElementById('wt-rtt');
-            if (arg.ERR) {
-                const cv = arg.CV ? ' CV:0x' + arg.CV.toString(16).toUpperCase() : '';
-                el.textContent = 'ERR: ' + arg.ERR + cv;
-                el.className = 'wt-val wt-err';
-            } else {
-                el.textContent = rtt + ' мс';
-                el.className = 'wt-val wt-rtt';
-            }
-        }
-
-        if (arg.ERR || !Array.isArray(arg.RD)) return;
-        const rd = arg.RD;
-
-        if (start === BATCH_START) {
-            if (_pollSentAt > 0) {
-                document.getElementById('rtt-val').textContent =
-                    (performance.now() - _pollSentAt).toFixed(1);
-                _pollSentAt = 0;
-            }
-            // Measurements batch
-            MEAS.forEach(m => {
-                if (m.section) return;
-                const offset = m.addr - BATCH_START;
-                if (offset + 1 < rd.length) {
-                    renderVal(m.addr, f32(rd[offset], rd[offset + 1]));
-                }
-            });
-            if (!_infoRequested) {
-                _infoRequested = true;
-                readDeviceInfo();
-            }
-        } else if (start === 60) {
-            // Device info
-            parseDeviceInfo(rd);
-        }
+    async function readDeviceInfo(adr) {
+        const res = await wsSend(getFid(), { FN: 3, ADR: adr, RA: 60, RVC: 24, AWT }, AWT + 1500);
+        if (failed(res) || !Array.isArray(res.RD)) return;  // не прочитали — повторим со следующим опросом
+        infoOk = true;
+        parseDeviceInfo(res.RD);
     }
 
+    const pad2 = n => String(n).padStart(2, '0');
+
+    /* Каждое поле — из своих слов; плохое слово, короткий ответ или
+     * невозможное значение (месяц 13, битый UTF-8) — «?» в этом поле. */
     function parseDeviceInfo(rd) {
+        const w = i => i < rd.length ? word(rd[i]) : null;
+        const all = idx => idx.every(i => w(i) !== null);
+
         // regs 60–69: model string (UTF-8, 10 regs = 20 bytes)
-        const modelBytes = [];
-        for (let i = 0; i < 10 && i < rd.length; i++) {
-            const hi = (rd[i] >> 8) & 0xff;
-            const lo = rd[i] & 0xff;
-            if (hi) modelBytes.push(hi);
-            if (lo) modelBytes.push(lo);
+        let model = '?';
+        if (all([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])) {
+            const bytes = [];
+            for (let i = 0; i < 10; i++) bytes.push(w(i) >> 8, w(i) & 0xff);
+            try {
+                model = new TextDecoder('utf-8', { fatal: true })
+                    .decode(new Uint8Array(bytes.filter(b => b))).trim() || '—';
+            } catch { model = '?'; }
         }
-        const model = new TextDecoder().decode(new Uint8Array(modelBytes)).replace(/\0/g, '').trim();
-        document.getElementById('dev-model').textContent = model || '—';
+        $('dev-model').textContent = model;
 
         // regs 70–71: serial (uint32)
-        if (rd.length > 11) {
-            const serial = ((rd[10] << 16) | rd[11]) >>> 0;
-            document.getElementById('dev-serial').textContent = serial;
-        }
+        $('dev-serial').textContent = all([10, 11]) ? String(w(10) * 65536 + w(11)) : '?';
 
         // reg 72: firmware version (hi.lo)
-        if (rd.length > 12) {
-            const fw = rd[12];
-            document.getElementById('dev-fw').textContent =
-                `${(fw >> 8) & 0xff}.${fw & 0xff}`;
-        }
+        $('dev-fw').textContent = all([12]) ? `${w(12) >> 8}.${w(12) & 0xff}` : '?';
 
         // regs 75–78: datetime
-        if (rd.length > 18) {
-            const year  = rd[15];
-            const month = (rd[16] >> 8) & 0xff;
-            const day   =  rd[16] & 0xff;
-            const hour  = (rd[17] >> 8) & 0xff;
-            const min   =  rd[17] & 0xff;
-            const sec   =  rd[18] & 0xff;
-            document.getElementById('dev-time').textContent =
-                `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')} ` +
-                `${String(hour).padStart(2,'0')}:${String(min).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
+        let time = '?';
+        if (all([15, 16, 17, 18])) {
+            const year = w(15), month = w(16) >> 8, day = w(16) & 0xff;
+            const hour = w(17) >> 8, min = w(17) & 0xff, sec = w(18) & 0xff;
+            if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && min <= 59 && sec <= 59)
+                time = `${year}-${pad2(month)}-${pad2(day)} ${pad2(hour)}:${pad2(min)}:${pad2(sec)}`;
         }
+        $('dev-time').textContent = time;
     }
 
     function fmtTime(d) {
@@ -560,30 +595,45 @@
     }
 
     // ── Config writes via FC16 instruction system ─────────────────────────────
-    function sendInstr(code, params) {
-        _writeSentAt = performance.now();
-        document.getElementById('wt-sent').textContent = fmtTime(new Date());
-        document.getElementById('wt-recv').textContent = '—';
-        const el = document.getElementById('wt-rtt');
+    async function sendInstr(code, params) {
+        if (writeBusy) { msg('cfg-msg', 'Предыдущая запись ещё не завершена', 'err'); return; }
+        const adr = getMbAddr('cfg-msg');
+        if (adr === null) return;
+        msg('cfg-msg', '');
+        writeBusy = true;
+        const sentAt = performance.now();
+        $('wt-sent').textContent = fmtTime(new Date());
+        $('wt-recv').textContent = '—';
+        const el = $('wt-rtt');
         el.textContent = '— мс';
         el.className = 'wt-val wt-rtt';
         const regs = [code, ...params];
-        send({ FN: 16, ADR: getMbAddr(), RA: 300, RVC: regs.length, RD: regs, AWT: 2000 });
+        const res = await wsSend(getFid(), { FN: 16, ADR: adr, RA: 300, RVC: regs.length, RD: regs, AWT: 2000 }, 4000);
+        writeBusy = false;
+        $('wt-recv').textContent = res ? fmtTime(new Date()) : '—';
+        if (failed(res)) {
+            el.textContent = whyFailed(res);
+            el.className = 'wt-val wt-err';
+        } else {
+            el.textContent = (performance.now() - sentAt).toFixed(1) + ' мс';
+        }
     }
 
     function sendSysParams() {
-        const wiring = parseInt(document.getElementById('cfg-wiring').value);
-        const freq   = parseInt(document.getElementById('cfg-freq').value);
-        const vnom   = parseInt(document.getElementById('cfg-vnom').value) || 220;
+        const wiring = parseInt($('cfg-wiring').value, 10);
+        const freq   = parseInt($('cfg-freq').value, 10);
+        const vnom   = intField('cfg-vnom', 'Номин. напряжение', 1, 60000, 'cfg-msg');
+        if (vnom === null) return;
         // Instr 1001: wiring, freq, nom_V, VT_hi=1, VT_lo=0, CT_hi=1, CT_lo=0
         sendInstr(1001, [wiring, freq, vnom, 1, 0, 1, 0]);
     }
 
     function sendCommParams() {
-        const addr   = parseInt(document.getElementById('cfg-addr').value)  || 1;
-        const baud   = parseInt(document.getElementById('cfg-baud').value);
-        const parity = parseInt(document.getElementById('cfg-parity').value);
-        const stop   = parseInt(document.getElementById('cfg-stop').value);
+        const addr   = intField('cfg-addr', 'Адрес устройства', 1, 247, 'cfg-msg');
+        if (addr === null) return;
+        const baud   = parseInt($('cfg-baud').value, 10);
+        const parity = parseInt($('cfg-parity').value, 10);
+        const stop   = parseInt($('cfg-stop').value, 10);
         // Instr 1210: address, baud_index, parity, stop_bits
         sendInstr(1210, [addr, baud, parity, stop]);
     }
@@ -593,18 +643,35 @@
         sendInstr(1301, [type]);
     }
 
-    function sendUartConfig() {
+    /* Настройки порта в ответе шлюза: WL — перечисление (0 — 7 бит, 1 — 8),
+     * PAR 0/1/2 — N/O/E, SB 1/2 (3 — 1.5). Не то — «?». */
+    function uartText(c) {
+        /* только числа и только свои ключи: "constructor" не найдёт метод Object */
+        const pick = (t, k) => (typeof k === 'number' && Object.hasOwn(t, k)) ? t[k] : '?';
+        const br  = Number.isInteger(c.BR) && c.BR > 0 ? c.BR : '?';
+        const wl  = pick({ 0: 7, 1: 8 }, c.WL);
+        const par = pick({ 0: 'N', 1: 'O', 2: 'E' }, c.PAR);
+        const sb  = pick({ 1: '1', 2: '2', 3: '1.5' }, c.SB);
+        return `${br} ${wl}${par}${sb}`;
+    }
+
+    async function sendUartConfig() {
         const modbusReqFid = getFid();
         // имя запроса к прибору → имя настройки того же порта
         const cnfFid = (modbusReqFid === 'uart1.modbus') ? 'uart1.config' : 'uart2.config';
-        const arg = {
-            BR:  parseInt(document.getElementById('uart-baud').value),
-            WL:  parseInt(document.getElementById('uart-wl').value),
-            PAR: parseInt(document.getElementById('uart-par').value),
-            SB:  parseInt(document.getElementById('uart-sb').value),
+        const want = {
+            BR:  parseInt($('uart-baud').value, 10),
+            WL:  $('uart-wl').value === '7' ? 0 : 1,
+            PAR: parseInt($('uart-par').value, 10),
+            SB:  parseInt($('uart-sb').value, 10),
         };
-        if (!ws || ws.readyState !== WebSocket.OPEN) { alert('Нет соединения'); return; }
-        ws.send(JSON.stringify({ FID: cnfFid, SID: nextSid(), ARG: arg }));
+        if (!ws || ws.readyState !== WebSocket.OPEN) { msg('uart-msg', 'Нет соединения', 'err'); return; }
+        msg('uart-msg', 'Настраиваем…');
+        const res = await wsSend(cnfFid, want, 3000);
+        if (failed(res)) { msg('uart-msg', `UART не настроен: ${whyFailed(res)}`, 'err'); return; }
+        const got = uartText(res), asked = uartText(want);
+        if (got === asked) msg('uart-msg', `Применено: ${got}`, 'ok');
+        else msg('uart-msg', `Применено не то, что просили: ${got} вместо ${asked}`, 'err');
     }
 
     connect();

@@ -64,8 +64,9 @@ cd web
 | `--port P` | 8080 | порт страниц; WebSocket — на P и P+1 |
 | `--host H` | 127.0.0.1 | `0.0.0.0` — открыть с другой машины |
 
-Страница находит шлюз так: `?gw=ws://…/api`, иначе страница на 8080 → WS на
-8081 (как под QEMU), иначе порт 81 (прибор). На порту, отличном от 8080,
+Каждая страница находит шлюз одинаково — `main/flash_data/gateway_url.js`:
+`?gw=ws://…/api`, иначе страница на 8080 → WS на 8081 (как под QEMU), иначе
+порт 81 (прибор). На порту, отличном от 8080,
 `gw.serve` печатает адрес страницы с `?gw=`.
 
 ## Запустить тесты
@@ -84,7 +85,11 @@ FUZZ_SEED=7 .venv/bin/python -m pytest test/e2e/test_fuzz_terminal.py     # по
   напрямую тоже работает), модули берутся из `main/flash_data`;
 - `test/gw` — сам шлюз и генератор;
 - `test/e2e` — страницы в Chrome: `test_terminal.py` — ответы задаёт тест,
-  `test_fuzz_terminal.py` — данные от генератора.
+  `test_fuzz_terminal.py` — данные от генератора; `test_modbus_page.py` —
+  `modbus.html` с картой `test/e2e/data/test_device.jsonc` (её отдаёт
+  `gw.files`) и ответами по таблице регистров (`test/e2e/modbus_regs.py`);
+  `test_suto_s111_page.py` — `suto_s111.html` на той же таблице регистров;
+  `test_pages_gateway.py` — адрес шлюза у всех страниц приборов.
 
 Повтор по seed точен, пока запросы страницы идут в том же порядке: у каждого
 FID свой генератор, но его делят ответы и кадры без запроса.
@@ -130,10 +135,12 @@ await gw.push_raw(fz.fuzz("x").api_frame())    # кадр протокола, в
 | `tx_queue.js` | логика | очередь передачи с подтверждением (`written`) |
 | `rx_frame.js` | логика | кадр приёма `{"RX":"<b64>#<b64>~…"}` → текст |
 | `uart_settings.js` | логика | настройки порта: вид списков ↔ вид прибора, строка «8N1» |
-| `gateway_url.js` | логика | куда открывать WebSocket (`?gw`, 8080→8081, 81) |
 | `view_dom.js` | адаптер | показ в DOM и xterm |
 | `page.js` | сборка | xterm, WebSocket, таймеры, localStorage → `TerminalSession` |
 | `index.html`, `xterm*` | — | разметка; xterm.js как есть |
+
+Адрес шлюза (`?gw`, 8080→8081, 81) — `main/flash_data/gateway_url.js`, общий
+для всех страниц; тесты — `test/unit/gateway_url.test.js`.
 
 Протокол (`uartN.*`, N — 0, 1, 2):
 

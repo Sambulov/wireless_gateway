@@ -901,9 +901,6 @@ void api_worker(api_t *api) {
     if(api == NULL) return;
     api_private_t *core = api_private(api);
 
-    api_lock(core);                       /* состояние читается под замком всегда */
-    api_unlock(core);
-
     api_peers_reap(core);
     api_housekeeping(core);
 

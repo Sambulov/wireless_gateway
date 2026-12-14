@@ -66,6 +66,7 @@ C_SRCS := \
     web_iface_policy.c \
     fs_path.c \
     ws_msg.c \
+    ws_out.c \
     uart_rx_pump.c \
     SegmentedRing.c \
     GwJson.c \
@@ -93,6 +94,7 @@ CPP_SRCS := \
     WebIfacePolicyTest.cpp \
     FsPathTest.cpp \
     WsMsgTest.cpp \
+    WsOutTest.cpp \
     SegRingTest.cpp \
     UartRxPumpTest.cpp
 
