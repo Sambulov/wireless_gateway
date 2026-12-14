@@ -88,6 +88,7 @@ FUZZ_SEED=7 .venv/bin/python -m pytest test/e2e/test_fuzz_terminal.py     # по
   `test_fuzz_terminal.py` — данные от генератора; `test_modbus_page.py` —
   `modbus.html` с картой `test/e2e/data/test_device.jsonc` (её отдаёт
   `gw.files`) и ответами по таблице регистров (`test/e2e/modbus_regs.py`);
+  `test_suto_s111_page.py` — `suto_s111.html` на той же таблице регистров;
   `test_pages_gateway.py` — адрес шлюза у всех страниц приборов.
 
 Повтор по seed точен, пока запросы страницы идут в том же порядке: у каждого

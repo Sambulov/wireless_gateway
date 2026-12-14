@@ -11,7 +11,7 @@
     regs.error = 11         # молчание прибора: так его отдаёт драйвер шлюза (ModBus.c, 0x0B)
     regs.answer = {"ERR": 5}            # ответ как есть: отказ шлюза до линии (send_mb_error)
     regs.read_answer = {"ERR": 5}       # то же, только на чтение (FN 3)
-    regs.only = {20}                    # error/answer/read_answer — только для этих RA,
+    regs.only = {20}                    # error/answer/read_answer/silent/status — только для этих RA,
                                         # фоновый опрос остальных идёт как обычно
     regs.default = 0x1111               # слово по адресам, которых нет в regs
     regs.status = protocol.STA_NO_HANDLER   # отказ ядра: STA вместо ARG
@@ -47,13 +47,13 @@ class ModbusRegs:
     async def _modbus(self, gw, req):
         a = req.arg if isinstance(req.arg, dict) else {}
         self.requests.append(a)
-        if self.silent:
-            return
-        if self.status is not None:
-            await req.status(self.status)
-            return
         fn, ra, rvc = a.get("FN"), a.get("RA", 0), a.get("RVC", 0)
         hit = self.only is None or ra in self.only
+        if self.silent and hit:
+            return
+        if self.status is not None and hit:
+            await req.status(self.status)
+            return
         if hit and (self.answer is not None or (fn == 3 and self.read_answer is not None)):
             if fn == 3:
                 self.reads.append((ra, rvc))
