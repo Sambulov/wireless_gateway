@@ -222,11 +222,20 @@ async def write(page, addr, value):
     await row.locator("button", has_text="Записать").click()
 
 
-# (класс, значение в поле «Уставка» (×0.1 Гц), что уходит в регистр, что в ячейке после)
+# «Уставка»: ×0.1 Гц, в карте min 0, max 500.
+# (класс, значение в поле, что уходит в регистр, что в ячейке после)
 WRITE_CASES = [
     ("граница", "0", [0], "0.0 Гц"),
-    ("граница", "6553.5", [65535], "6553.5 Гц"),
+    ("граница", "500", [5000], "500.0 Гц"),
     ("внутри", "25.5", [255], "25.5 Гц"),
+]
+# (класс, регистр, значение в поле, сообщение) — записи нет
+WRITE_REFUSED = [
+    ("за пределами min карты", 20, "-0.1", "Значение -0.1 вне диапазона 0…500 Гц"),
+    ("за пределами max карты", 20, "500.1", "Значение 500.1 вне диапазона 0…500 Гц"),
+    ("за пределами типа (65536 после масштаба)", 20, "6553.6", "Значение 6553.6 вне диапазона 0…500 Гц"),
+    ("за пределами u32", 21, "4294967296", "Значение 4294967296 вне диапазона 0…4294967295"),
+    ("за пределами u32", 21, "-1", "Значение -1 вне диапазона 0…4294967295"),
 ]
 
 
@@ -240,6 +249,23 @@ async def test_write_scaled_u16_by_class(page, gw):
         assert dev.writes[before:] == [(20, words)], kind
         assert (20, 1) in dev.reads[reads_before:], kind     # перечитан именно он
         assert await cell(page, 20) == shown, kind
+
+
+async def test_write_out_of_range_refused(page, gw):
+    dev = await open_modbus(page, gw)
+    for kind, addr, value, text in WRITE_REFUSED:
+        await page.evaluate("document.getElementById('conn-msg').textContent = ''")
+        await write(page, addr, value)
+        await page.wait_for_function(MSG_IS, arg=text)
+        assert dev.writes == [], kind
+
+
+async def test_write_u32_max_accepted(page, gw):
+    dev = await open_modbus(page, gw)
+    await write(page, 21, "4294967295")
+    await page.wait_for_function(MSG_IS, arg="Регистр 21 записан и перечитан")
+    assert dev.writes[-1] == (21, [0xFFFF, 0xFFFF])
+    assert await cell(page, 21) == "4294967295"
 
 
 async def test_write_not_a_number_refused(page, gw):

@@ -1096,6 +1096,22 @@ function limitsOf(reg) {
     };
 }
 
+/* Что можно записать в регистр, в инженерных единицах: диапазон типа
+ * (с масштабом и смещением), суженный границами карты (min/max, *_from). */
+function writeRange(reg) {
+    const v = reg.value || {};
+    const scale = v.scale === undefined ? 1 : v.scale, offset = v.offset || 0;
+    const bits = typeWords(reg) * 16;
+    const kind = (TYPES[reg.type] || [2, false])[1];
+    let lo = kind === 'f' ? -Infinity : kind === true ? -(2 ** (bits - 1)) : 0;
+    let hi = kind === 'f' ? Infinity : kind === true ? 2 ** (bits - 1) - 1 : 2 ** bits - 1;
+    [lo, hi] = [lo * scale + offset, hi * scale + offset].sort((a, b) => a - b);
+    const lim = limitsOf(reg);
+    if (lim.min !== undefined) lo = Math.max(lo, lim.min);
+    if (lim.max !== undefined) hi = Math.min(hi, lim.max);
+    return { lo, hi };
+}
+
 function writeCell(reg) {
     const box = document.createElement('span');
     box.className = 'ctl';
@@ -1156,6 +1172,15 @@ function writeCell(reg) {
 
 async function writeRegister(reg, value) {
     if (isNaN(value)) { msg('conn-msg', 'Некорректное значение', 'err'); return; }
+    /* Вне диапазона — отказ, а не обрезка: молча записанное «ближайшее»
+     * значение — не то, что просили. */
+    const { lo, hi } = writeRange(reg);
+    if (!(value >= lo - 1e-9 && value <= hi + 1e-9)) {
+        const num = x => Number.isFinite(x) ? String(+x.toFixed(4)) : (x < 0 ? '−∞' : '∞');
+        const unit = reg.value && reg.value.unit ? ' ' + reg.value.unit : '';
+        msg('conn-msg', `Значение ${value} вне диапазона ${num(lo)}…${num(hi)}${unit}`, 'err');
+        return;
+    }
     const port = parseInt($('port-sel').value, 10);
     const fid = PORT_FID[port].read;
     const adr = parseInt($('mb-addr').value, 10) || 1;
