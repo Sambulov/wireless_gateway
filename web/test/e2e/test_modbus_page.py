@@ -236,7 +236,7 @@ WRITE_CASES = [
 WRITE_REFUSED = [
     ("за пределами min карты", 20, "-0.1", "Значение -0.1 вне диапазона 0…500 Гц"),
     ("за пределами max карты", 20, "500.1", "Значение 500.1 вне диапазона 0…500 Гц"),
-    ("за пределами типа (65536 после масштаба)", 20, "6553.6", "Значение 6553.6 вне диапазона 0…500 Гц"),
+    ("за пределами max карты (и типа после масштаба)", 20, "6553.6", "Значение 6553.6 вне диапазона 0…500 Гц"),
     ("за пределами u32", 21, "4294967296", "Значение 4294967296 вне диапазона 0…4294967295"),
     ("за пределами u32", 21, "-1", "Значение -1 вне диапазона 0…4294967295"),
 ]
@@ -261,6 +261,107 @@ async def test_write_out_of_range_refused(page, gw):
         await write(page, addr, value)
         await page.wait_for_function(MSG_IS, arg=text)
         assert dev.writes == [], kind
+
+
+# ── запись по типам (группа C) ───────────────────────────────────────────────
+
+async def open_group_c(page, gw, regs=None):
+    dev = await open_modbus(page, gw, regs)
+    await page.click("text=C — Запись по типам")
+    await page.wait_for_selector("#reg-body td.addr:text-is('63')")
+    return dev
+
+
+# (класс, регистр, ввод, слова в регистр)
+WRITE_TYPED_OK = [
+    ("s16: граница", 50, "-32768", [0x8000]),
+    ("s16: граница", 50, "32767", [0x7FFF]),
+    ("s16: внутри", 50, "-5", [0xFFFB]),
+    ("f32: внутри, без округления", 51, "1.5", [0x3FC0, 0]),
+    ("f32: внутри, отрицательное", 51, "-5.5", [0xC0B0, 0]),
+    ("f32: граница", 51, "3.4028234663852886e38", [0x7F7F, 0xFFFF]),
+    ("s32, масштаб −0.5, смещение 100: внутри", 53, "90", [0, 20]),
+    ("s32, масштаб −0.5, смещение 100: граница (raw −2^31)", 53, "1073741924", [0x8000, 0]),
+    ("s32, масштаб −0.5, смещение 100: граница (raw 2^31−1)", 53, "-1073741723.5", [0x7FFF, 0xFFFF]),
+    ("u64: граница", 55, "0", [0, 0, 0, 0]),
+    ("u64: граница точности 2^53−1", 55, "9007199254740991", [0x001F, 0xFFFF, 0xFFFF, 0xFFFF]),
+    ("u64: внутри", 55, "70000", [0, 0, 1, 4464]),
+    ("bcd: граница", 59, "0", [0]),
+    ("bcd: граница", 59, "9999", [0x9999]),
+    ("bcd: внутри — десятичные цифры по тетраде", 59, "1234", [0x1234]),
+    ("max_from: граница", 61, "100", [100]),
+    ("шаг 0.3: внутри", 63, "499.8", [1666]),
+]
+# (класс, регистр, ввод, начало сообщения) — записи нет
+WRITE_TYPED_REFUSED = [
+    ("s16: за пределами", 50, "-32769", "Значение -32769 вне диапазона -32768…32767"),
+    ("s16: за пределами", 50, "32768", "Значение 32768 вне диапазона -32768…32767"),
+    ("f32: за пределами", 51, "3.5e38", "Значение 3.5e+38 вне диапазона -3.40282346639e+38…3.40282346639e+38"),
+    ("s32 обратный: за пределами", 53, "1073741924.5", "Значение 1073741924.5 вне диапазона -1073741723.5…1073741924"),
+    ("u64: за пределами точности", 55, "9007199254740993", "Значение 9007199254740992 не записать точно"),
+    ("u64: максимум типа не представим в double", 55, "18446744073709551615",
+     "Значение 18446744073709552000 не записать точно"),
+    ("u64: за пределами", 55, "-1", "Значение -1 вне диапазона 0…"),
+    ("bcd: за пределами", 59, "10000", "Значение 10000 вне диапазона 0…9999"),
+    ("max_from: за пределами", 61, "101", "Значение 101 вне диапазона 0…100"),
+    ("шаг 0.3: округление выводит за max", 63, "500",
+     "Значение 500 после округления до шага 0.3 — 500.1, вне диапазона 0…500"),
+]
+
+
+async def test_write_typed_by_class(page, gw):
+    dev = await open_group_c(page, gw, {60: 100})
+    for kind, addr, value, words in WRITE_TYPED_OK:
+        before = len(dev.writes)
+        await page.evaluate("document.getElementById('conn-msg').textContent = ''")
+        await write(page, addr, value)
+        await page.wait_for_function(MSG_IS, arg=f"Регистр {addr} записан и перечитан")
+        assert dev.writes[before:] == [(addr, words)], kind
+
+
+async def test_write_typed_refused_by_class(page, gw):
+    dev = await open_group_c(page, gw, {60: 100})
+    await page.wait_for_function(CELL_IS, arg=[60, "100"])
+    for kind, addr, value, text in WRITE_TYPED_REFUSED:
+        await page.evaluate("document.getElementById('conn-msg').textContent = ''")
+        await write(page, addr, value)
+        await page.wait_for_function(MSG_IS, arg=text)
+        assert dev.writes == [], kind
+
+
+async def test_written_value_named_after_rounding(page, gw):
+    dev = await open_group_c(page, gw)
+    await write(page, 63, "100")                       # 100 / 0.3 = 333.33 → 333 → 99.9
+    await page.wait_for_function(MSG_IS, arg="Регистр 63 записан")
+    assert dev.writes[-1] == (63, [333])
+    await page.wait_for_function(CELL_IS, arg=[63, "99.9"])
+
+
+async def test_negative_scale_and_offset_shown(page, gw):
+    await open_group_c(page, gw, {53: 0, 54: 20})
+    await page.wait_for_function(CELL_IS, arg=[53, "90.0"])
+
+
+# (класс, регистры, адрес, текст) — показ в группе C
+VALUE_CASES_C = [
+    ("bcd без поля bcd: внутри", {59: 0x1234}, 59, "1234"),
+    ("bcd без поля bcd: граница", {59: 0x9999}, 59, "9999"),
+    ("bcd без поля bcd: тетрада больше 9", {59: 0x00FA}, 59, "?"),
+    ("enum_from: внутри", {62: 1}, 62, "пуск"),
+    ("enum_from: за пределами словаря", {62: 5}, 62, "5"),
+    ("enum_from: другой тип", {62: "x"}, 62, "?"),
+]
+
+
+async def test_values_group_c_by_class(page, gw):
+    dev = await open_group_c(page, gw)
+    for kind, regs, addr, text in VALUE_CASES_C:
+        dev.regs, dev.default = {}, 0x1111
+        await refresh(page)
+        assert await cell(page, addr) != text, kind
+        dev.regs, dev.default = dict(regs), 0
+        await refresh(page)
+        assert await cell(page, addr) == text, kind
 
 
 async def test_write_u32_max_accepted(page, gw):
@@ -370,6 +471,15 @@ async def test_command_writes_its_steps(page, gw):
     await page.click("#commands button:has-text('Сброс')")
     await page.wait_for_function("document.getElementById('cmd-msg').textContent === 'Команда «Сброс» выполнена'")
     assert dev.writes[-1] == (19, [0])
+
+
+async def test_command_with_non_word_step_not_started(page, gw):
+    dev = await open_modbus(page, gw)
+    await page.click("#commands button:has-text('Не слово')")
+    await page.wait_for_function(
+        "document.getElementById('cmd-msg').textContent === 'Команда «Не слово» не выполнена: "
+        "в карте шаг (адрес 20) со значением 70000 — не слово 0…65535'")
+    assert dev.writes == []                               # и первый, верный, шаг не ушёл
 
 
 async def test_command_step_refused_reported(page, gw):

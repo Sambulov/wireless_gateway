@@ -351,23 +351,75 @@ function fmtEng(reg, value) {
     return text + (v.unit ? ' ' + v.unit : '');
 }
 
-function clampRaw(reg, raw) {
-    const bits = typeWords(reg) * 16;
-    const signed = (TYPES[reg.type] || [2, false])[1] === true;
-    if (signed) return Math.max(-(2 ** (bits - 1)), Math.min(2 ** (bits - 1) - 1, Math.round(raw)));
-    return Math.max(0, Math.min(2 ** bits - 1, Math.round(raw)));
+/* ── Запись: значение → слова, без догадок ─────────────────────────────────
+ * Ничего не обрезается и не заворачивается: вне диапазона — отказ с причиной.
+ * Целые округляются до шага масштаба (иначе не записать), и записанное
+ * значение называется в сообщении; float пишется как есть. */
+
+const F32_MAX = 3.4028234663852886e38;
+const isBcd = reg => reg.type === 'bcd' || !!reg.bcd;
+const bcdDigits = reg => (reg.bcd || [4]).reduce((a, b) => a + b, 0);
+
+/* Сырые границы целого типа — точно, в BigInt: 2**64-1 в double не представимо. */
+function rawBounds(reg) {
+    if (isBcd(reg)) return { lo: 0n, hi: 10n ** BigInt(bcdDigits(reg)) - 1n };
+    const bits = BigInt(typeWords(reg) * 16);
+    return (TYPES[reg.type] || [2, false])[1] === true
+        ? { lo: -(1n << (bits - 1n)), hi: (1n << (bits - 1n)) - 1n }
+        : { lo: 0n, hi: (1n << bits) - 1n };
 }
 
-/* Инженерное значение → слова регистров */
-function encodeRegister(map, reg, value) {
+/* Что можно записать, в инженерных единицах: диапазон типа (с масштабом и
+ * смещением, отрицательный масштаб меняет края местами), суженный границами
+ * карты (min/max, *_from). */
+function writeRange(reg) {
     const v = reg.value || {};
-    const scale = v.scale === undefined ? 1 : v.scale;
-    const raw = clampRaw(reg, (value - (v.offset || 0)) / scale);
-    if (reg.type === 'bcd') return [raw & 0xffff];
+    const scale = v.scale === undefined ? 1 : v.scale, offset = v.offset || 0;
+    const kind = (TYPES[reg.type] || [2, false])[1];
+    let rlo, rhi;
+    if (kind === 'f') {
+        rhi = reg.type === 'f32' ? F32_MAX : Number.MAX_VALUE; rlo = -rhi;
+    } else {
+        const b = rawBounds(reg);
+        rlo = Number(b.lo); rhi = Number(b.hi);
+    }
+    let [lo, hi] = [rlo * scale + offset, rhi * scale + offset].sort((a, b) => a - b);
+    const lim = limitsOf(reg);
+    if (lim.min !== undefined) lo = Math.max(lo, lim.min);
+    if (lim.max !== undefined) hi = Math.min(hi, lim.max);
+    return { lo, hi };
+}
+
+/* Инженерное значение → {words, written} или {error}. */
+function encodeWrite(map, reg, value) {
+    const v = reg.value || {};
+    const scale = v.scale === undefined ? 1 : v.scale, offset = v.offset || 0;
+    const unit = v.unit ? ' ' + v.unit : '';
+    const num = x => String(+x.toPrecision(12));
+    if (!Number.isFinite(value)) return { error: 'Некорректное значение' };
+    if (!scale) return { error: `Регистр ${reg.addr}: в карте масштаб 0 — записать нельзя` };
+    const { lo, hi } = writeRange(reg);
+    const outside = x => x < lo - Math.abs(lo) * 1e-12 - 1e-9 || x > hi + Math.abs(hi) * 1e-12 + 1e-9;
+    const range = `${num(lo)}…${num(hi)}${unit}`;
+    if (outside(value)) return { error: `Значение ${value} вне диапазона ${range}` };
+
+    const kind = (TYPES[reg.type] || [2, false])[1];
+    let raw = (value - offset) / scale, written = value;
+    if (kind !== 'f') {
+        raw = Math.round(raw);
+        if (!Number.isSafeInteger(raw))
+            return { error: `Значение ${value} не записать точно: больше 2^53` };
+        const b = rawBounds(reg);
+        written = raw * scale + offset;
+        if (BigInt(raw) < b.lo || BigInt(raw) > b.hi || outside(written))
+            return { error: `Значение ${value} после округления до шага ${scale} — ${num(written)}${unit}, `
+                          + `вне диапазона ${range}` };
+    }
+    if (isBcd(reg))           /* десятичные цифры по тетраде: 1234 → 0x1234 */
+        return { words: [parseInt(String(raw).padStart(bcdDigits(reg), '0'), 16)], written };
+
     const order = reg.byte_order || map.transport.byte_order || 'ABCD';
-    const bytesLen = (TYPES[reg.type] || [2, false])[0];
-    const buf = new ArrayBuffer(bytesLen);
-    const dv = new DataView(buf);
+    const dv = new DataView(new ArrayBuffer((TYPES[reg.type] || [2, false])[0]));
     switch (reg.type) {
         case 'f32': dv.setFloat32(0, raw); break;
         case 'f64': dv.setFloat64(0, raw); break;
@@ -378,8 +430,8 @@ function encodeRegister(map, reg, value) {
         case 'u32': dv.setUint32(0, raw); break;
         default: dv.setUint16(0, raw);
     }
-    const bytes = Array.from(new Uint8Array(buf));
-    return reverseOrder(bytesToWords(bytes), order).map(w => w & 0xffff);
+    const words = reverseOrder(bytesToWords(Array.from(new Uint8Array(dv.buffer))), order);
+    return { words: words.map(w => w & 0xffff), written: reg.type === 'f32' ? dv.getFloat32(0) : written };
 }
 
 /* ── Состояние ───────────────────────────────────────────────────────────── */
@@ -1069,7 +1121,7 @@ function valueText(reg, words) {
         const hit = en.find(e => e.v === dec.raw);
         return hit ? hit.t : String(dec.raw);
     }
-    if (reg.bcd) return decodeBcd(dec.raw, reg.bcd);
+    if (isBcd(reg)) return decodeBcd(dec.raw, reg.bcd || [4]);
     return fmtEng(reg, toEng(reg, dec.raw));
 }
 
@@ -1100,22 +1152,6 @@ function limitsOf(reg) {
         min: v.min !== undefined ? v.min : resolve(v.min_from),
         max: v.max !== undefined ? v.max : resolve(v.max_from),
     };
-}
-
-/* Что можно записать в регистр, в инженерных единицах: диапазон типа
- * (с масштабом и смещением), суженный границами карты (min/max, *_from). */
-function writeRange(reg) {
-    const v = reg.value || {};
-    const scale = v.scale === undefined ? 1 : v.scale, offset = v.offset || 0;
-    const bits = typeWords(reg) * 16;
-    const kind = (TYPES[reg.type] || [2, false])[1];
-    let lo = kind === 'f' ? -Infinity : kind === true ? -(2 ** (bits - 1)) : 0;
-    let hi = kind === 'f' ? Infinity : kind === true ? 2 ** (bits - 1) - 1 : 2 ** bits - 1;
-    [lo, hi] = [lo * scale + offset, hi * scale + offset].sort((a, b) => a - b);
-    const lim = limitsOf(reg);
-    if (lim.min !== undefined) lo = Math.max(lo, lim.min);
-    if (lim.max !== undefined) hi = Math.min(hi, lim.max);
-    return { lo, hi };
 }
 
 function writeCell(reg) {
@@ -1177,20 +1213,12 @@ function writeCell(reg) {
 }
 
 async function writeRegister(reg, value) {
-    if (isNaN(value)) { msg('conn-msg', 'Некорректное значение', 'err'); return; }
-    /* Вне диапазона — отказ, а не обрезка: молча записанное «ближайшее»
-     * значение — не то, что просили. */
-    const { lo, hi } = writeRange(reg);
-    if (!(value >= lo - 1e-9 && value <= hi + 1e-9)) {
-        const num = x => Number.isFinite(x) ? String(+x.toFixed(4)) : (x < 0 ? '−∞' : '∞');
-        const unit = reg.value && reg.value.unit ? ' ' + reg.value.unit : '';
-        msg('conn-msg', `Значение ${value} вне диапазона ${num(lo)}…${num(hi)}${unit}`, 'err');
-        return;
-    }
+    const enc = encodeWrite(map, reg, value);
+    if (enc.error) { msg('conn-msg', enc.error, 'err'); return; }
+    const words = enc.words;
     const port = parseInt($('port-sel').value, 10);
     const fid = PORT_FID[port].read;
     const adr = parseInt($('mb-addr').value, 10) || 1;
-    const words = encodeRegister(map, reg, value);
     /* FN6: значение передаётся в RVC; FN16: количество в RVC, данные — массив
      * чисел в RD (API принимает именно числа, строки превратились бы в нули). */
     const arg = { AWT: 800, FN: words.length > 1 ? 16 : 6, ADR: adr, RA: reg.addr,
@@ -1201,7 +1229,8 @@ async function writeRegister(reg, value) {
         msg('conn-msg', `Ошибка записи ${reg.addr}: ${whyFailed(res)}`, 'err');
         return;
     }
-    msg('conn-msg', `Регистр ${reg.addr} записан: ${value}${reg.value && reg.value.unit ? ' ' + reg.value.unit : ''}`, 'ok');
+    msg('conn-msg', `Регистр ${reg.addr} записан: ${+enc.written.toPrecision(12)}`
+        + `${reg.value && reg.value.unit ? ' ' + reg.value.unit : ''}`, 'ok');
     /* Перечитываем именно этот регистр: обычный такт читает только
      * изменяемые, и уставка без этого осталась бы со старым значением.
      * Не перечитался — «?»: старое значение уже не верно, а «≈ min» — догадка. */
@@ -1253,14 +1282,27 @@ async function runCommand(cmd) {
     const port = parseInt($('port-sel').value, 10);
     const fid = PORT_FID[port].read;
     const adr = parseInt($('mb-addr').value, 10) || 1;
+    /* Значения шагов — слова из карты; не слово — команду не начинаем вовсе,
+     * а не пишем обрезанное (& 0xffff) или половину шагов. */
+    const isWord = x => Number.isInteger(x) && x >= 0 && x <= 0xffff;
+    for (const step of cmd.steps || []) {
+        if (!step.write) continue;
+        const vals = Array.isArray(step.write.value) ? step.write.value : [step.write.value];
+        const bad = vals.find(x => !isWord(x));
+        if (bad !== undefined || !vals.length) {
+            msg('cmd-msg', `Команда «${cmd.name || cmd.id}» не выполнена: в карте шаг (адрес `
+                + `${step.write.addr}) со значением ${JSON.stringify(bad)} — не слово 0…65535`, 'err');
+            return;
+        }
+    }
     for (const step of cmd.steps || []) {
         if (!step.write) continue;
         const w = step.write;
         const words = Array.isArray(w.value) ? w.value : [w.value];
         const arg = { AWT: 800, FN: words.length > 1 ? 16 : 6, ADR: adr, RA: w.addr,
-                      RVC: words.length > 1 ? words.length : (words[0] & 0xffff) };
+                      RVC: words.length > 1 ? words.length : words[0] };
         // значения — числами: строку шлюз в регистр не пишет (отказ ERR 2)
-        if (words.length > 1) arg.RD = words.map(x => x & 0xffff);
+        if (words.length > 1) arg.RD = words;
         const res = await wsSend(fid, arg, 3000);
         if (failed(res)) {
             msg('cmd-msg', `Шаг не выполнен (адрес ${w.addr}), ${whyFailed(res)}`, 'err');

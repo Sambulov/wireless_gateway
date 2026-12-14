@@ -37,10 +37,28 @@
     {
       "id": "B", "name": "Прочее", "order": 1,
       "registers": [ { "addr": 40, "name": "Другое", "type": "u16", "access": "R" } ]
+    },
+    {
+      "id": "C", "name": "Запись по типам", "order": 2,
+      "registers": [
+        { "addr": 50, "name": "S16", "type": "s16", "access": "RW" },
+        { "addr": 51, "name": "F32", "type": "f32", "access": "RW", "value": { "decimals": 2 } },
+        { "addr": 53, "name": "S32 обратный", "type": "s32", "access": "RW",
+          "value": { "scale": -0.5, "offset": 100, "decimals": 1 } },
+        { "addr": 55, "name": "U64", "type": "u64", "access": "RW" },
+        { "addr": 59, "name": "BCD", "type": "bcd", "access": "RW" },
+        { "addr": 60, "name": "Предел", "type": "u16", "access": "R" },
+        { "addr": 61, "name": "До предела", "type": "u16", "access": "RW", "value": { "max_from": { "addr": 60 } } },
+        { "addr": 62, "name": "Режим (копия)", "type": "u16", "access": "R", "enum_from": { "addr": 19 } },
+        { "addr": 63, "name": "Шаг 0.3", "type": "u16", "access": "RW",
+          "value": { "scale": 0.3, "max": 500, "decimals": 1 } }
+      ]
     }
   ],
   "alarms": [ { "addr": 10, "name": "Код аварии" } ],
   "commands": [
-    { "id": "reset", "name": "Сброс", "steps": [ { "write": { "addr": 19, "value": 0 } } ] }
+    { "id": "reset", "name": "Сброс", "steps": [ { "write": { "addr": 19, "value": 0 } } ] },
+    { "id": "bad", "name": "Не слово", "steps": [ { "write": { "addr": 19, "value": 0 } },
+                                                  { "write": { "addr": 20, "value": 70000 } } ] }
   ]
 }
