@@ -1,0 +1,58 @@
+#pragma once
+/* Поддельная сеть под настоящим ws_transport.c: веб-сервер, httpd, сокеты и
+ * задачи. Тест играет роль клиента: подключается, шлёт кадры, решает, сколько
+ * байт примет его сокет, и рвёт связь.
+ *
+ * Всё идёт в одном потоке и в заданном порядке, поэтому прогон повторяем. Гонки
+ * между задачами такой тест не ловит. */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_http_server.h"
+#include "web_server.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct net_client net_client_t;
+
+/* Веб-сервер интерфейса GW_IFACE_AP или GW_IFACE_STA. */
+web_server_t *net_server(uint32_t iface);
+
+/* Подключиться и пройти рукопожатие. Отказал ли транспорт, видно по net_open. */
+net_client_t *net_connect(web_server_t *srv);
+int           net_open(const net_client_t *c);
+int           net_fd(const net_client_t *c);
+
+/* Прислать один кадр WebSocket. */
+void net_frame(net_client_t *c, httpd_ws_type_t type, const void *data, size_t len, int final);
+/* Обрыв: httpd узнал, что сокета больше нет. */
+void net_drop(net_client_t *c);
+/* Пропал линк: сообщает учёт соединений (net_link). */
+void net_link_down(net_client_t *c);
+
+/* Сколько ещё байт примет сокет клиента (по умолчанию — без предела). */
+#define NET_WINDOW_UNLIMITED (-1)
+void net_window(net_client_t *c, int bytes);
+/* Сколько байт сокет берёт за одну запись: место в нём освобождается между
+ * двумя записями одного такта. */
+void net_chunk(net_client_t *c, int bytes);
+
+/* Всё, что транспорт записал клиенту. */
+const uint8_t *net_wire(const net_client_t *c, size_t *len);
+
+/* Один проход задач транспорта и 2 мс времени. */
+void net_tick(void);
+void net_advance(uint32_t ms);
+
+/* Сколько замков сейчас взято: между вызовами транспорта должно быть ноль. */
+int  net_locks_held(void);
+
+/* Забыть клиентов и серверы. Транспорты к этому моменту уже погашены. */
+void net_reset(void);
+
+#ifdef __cplusplus
+}
+#endif

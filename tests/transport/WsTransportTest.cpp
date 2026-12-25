@@ -1,0 +1,515 @@
+/* Транспорт WebSocket без шлюза. Снизу поддельная сеть (stubs/net_stub.h), сверху
+ * вместо API_core — эхо: подписчик, который возвращает каждое сообщение тому, кто
+ * его прислал. Если здесь теряются данные, виноват транспорт. */
+extern "C" {
+#include "ws_transport.h"
+}
+#include "net_stub.h"
+
+/* До TestHarness.h: CppUTest подменяет new макросом. */
+#include <list>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "CppUTest/TestHarness.h"
+
+static const size_t SEND_MAX = 8192;        /* WS_OUT_MAX */
+static const size_t MESSAGE_MAX = 16384;    /* TRANSPORT_MESSAGE_MAX_LEN */
+static const uint32_t DEAD_MS = 20000;      /* WS_OUT_DEAD_MS */
+static const int CLIENTS_MAX = CONFIG_WS_TRANSPORT_MAX_CONNS;
+static const int QUEUE_MAX = 16;            /* WS_RECV_QUEUE_MAX */
+static const size_t QUEUE_BYTES = 32768;    /* WS_RECV_QUEUE_BYTES */
+
+/* Кадр сервера: с FIN, без маски. */
+static std::string frame(uint8_t opcode, const std::string &body)
+{
+    std::string f(1, (char)(0x80 | opcode));
+
+    if (body.size() < 126) {
+        f += (char)body.size();
+    } else {
+        f += (char)126;
+        f += (char)(body.size() >> 8);
+        f += (char)(body.size() & 0xff);
+    }
+    return f + body;
+}
+
+static std::string text(const std::string &body) { return frame(0x1, body); }
+
+struct Echo {
+    transport_t *tr = nullptr;
+    delegate_t delegate = {};
+    bool reply = true;
+    const void *last_conn = nullptr;
+    std::vector<std::string> got;
+    int established = 0;
+    int closed = 0;
+    int completed = 0;
+    int errors = 0;
+    /* Блок живёт до TRANSFER_COMPLETE; на соединение в работе один кадр. */
+    std::map<const void *, std::list<std::string>> queue;
+
+    void start(uint32_t iface)
+    {
+        tr = ws_transport_create(net_server(iface));
+        CHECK(tr != nullptr);
+        delegate.handler = on_event;
+        delegate.context = this;
+        LONGS_EQUAL(TRANSPORT_OK, transport_subscribe(tr, &delegate));
+        LONGS_EQUAL(TRANSPORT_OK, transport_open(tr, "/api"));
+    }
+
+    void stop()
+    {
+        if (tr == nullptr)
+            return;
+        event_unsubscribe(&delegate);
+        ws_transport_destroy(tr);
+        tr = nullptr;
+    }
+
+    transport_result_t send(const void *conn, const std::string &data)
+    {
+        transport_t to = { tr->iface, (void *)conn };
+        return transport_begin_send(&to, data.data(), (uint32_t)data.size());
+    }
+
+    void send_head(const void *conn)
+    {
+        std::list<std::string> &q = queue[conn];
+        if (!q.empty())
+            LONGS_EQUAL(TRANSPORT_OK, send(conn, q.front()));
+    }
+
+    void on(const void *conn, const transport_event_trigger_t *ev)
+    {
+        switch (ev->event) {
+        case TRANSPORT_ESTABLISHED:
+            established++;
+            last_conn = conn;
+            break;
+        case TRANSPORT_RECEIVED:
+            got.push_back(std::string((const char *)ev->data.ptr, ev->data.length));
+            if (reply) {
+                queue[conn].push_back(got.back());
+                if (queue[conn].size() == 1)
+                    send_head(conn);
+            }
+            break;
+        case TRANSPORT_TRANSFER_COMPLETE:
+        case TRANSPORT_TRANSFER_ERR:
+            (ev->event == TRANSPORT_TRANSFER_COMPLETE ? completed : errors)++;
+            queue[conn].pop_front();
+            send_head(conn);
+            break;
+        case TRANSPORT_CLOSED:
+            closed++;
+            queue.erase(conn);
+            break;
+        default:
+            FAIL("неожиданное событие транспорта");
+        }
+    }
+
+    static void on_event(void *trigger, void *sender, void *context)
+    {
+        ((Echo *)context)->on(sender, (const transport_event_trigger_t *)trigger);
+    }
+};
+
+TEST_GROUP(WsTransport) {
+    Echo echo;
+    std::vector<net_client_t *> opened;
+
+    void setup() { echo.start(GW_IFACE_AP); }
+
+    void teardown()
+    {
+        for (net_client_t *c : opened)
+            net_drop(c);
+        net_tick();                 /* очередь приёма отпускает слоты */
+        net_tick();
+        echo.stop();
+        LONGS_EQUAL(0, net_locks_held());
+        net_reset();
+    }
+
+    net_client_t *connect(uint32_t iface = GW_IFACE_AP)
+    {
+        opened.push_back(net_connect(net_server(iface)));
+        return opened.back();
+    }
+
+    void say(net_client_t *c, const std::string &s, httpd_ws_type_t type = HTTPD_WS_TYPE_TEXT,
+             bool final = true)
+    {
+        net_frame(c, type, s.data(), s.size(), final);
+    }
+
+    void ticks(int n) { while (n--) net_tick(); }
+
+    void wire_is(net_client_t *c, const std::string &want)
+    {
+        size_t len;
+        const uint8_t *p = net_wire(c, &len);
+        LONGS_EQUAL(want.size(), len);
+        if (len != 0)
+            MEMCMP_EQUAL(want.data(), p, len);
+    }
+};
+
+/* ── Обмен ──────────────────────────────────────────────────────────────── */
+
+TEST(WsTransport, EchoReturnsMessage)
+{
+    net_client_t *c = connect();
+
+    LONGS_EQUAL(1, echo.established);
+    say(c, "hello");
+    ticks(2);
+
+    wire_is(c, text("hello"));
+    LONGS_EQUAL(1, echo.completed);
+    LONGS_EQUAL(0, echo.errors);
+}
+
+TEST(WsTransport, FragmentsArriveAsOneMessage)
+{
+    net_client_t *c = connect();
+
+    say(c, "ab", HTTPD_WS_TYPE_TEXT, false);
+    say(c, "cd", HTTPD_WS_TYPE_CONTINUE, false);
+    ticks(2);
+    LONGS_EQUAL(0, echo.got.size());
+
+    say(c, "ef", HTTPD_WS_TYPE_CONTINUE, true);
+    ticks(2);
+    LONGS_EQUAL(1, echo.got.size());
+    wire_is(c, text("abcdef"));
+}
+
+TEST(WsTransport, RepliesGoOnlyToTheirClient)
+{
+    net_client_t *a = connect();
+    net_client_t *b = connect();
+
+    say(a, "from a");
+    say(b, "from b");
+    ticks(2);
+
+    wire_is(a, text("from a"));
+    wire_is(b, text("from b"));
+}
+
+TEST(WsTransport, InterfacesDoNotMix)
+{
+    Echo sta;
+    sta.start(GW_IFACE_STA);
+    net_client_t *a = connect(GW_IFACE_AP);
+    net_client_t *b = connect(GW_IFACE_STA);
+
+    say(a, "ap");
+    say(b, "sta");
+    ticks(2);
+
+    LONGS_EQUAL(1, echo.got.size());
+    STRCMP_EQUAL("ap", echo.got[0].c_str());
+    LONGS_EQUAL(1, sta.got.size());
+    STRCMP_EQUAL("sta", sta.got[0].c_str());
+
+    net_drop(b);
+    LONGS_EQUAL(0, echo.closed);
+    LONGS_EQUAL(1, sta.closed);
+    sta.stop();
+}
+
+/* ── Управляющие кадры ──────────────────────────────────────────────────── */
+
+TEST(WsTransport, PingBetweenFragmentsIsAnsweredByTransport)
+{
+    net_client_t *c = connect();
+
+    say(c, "ab", HTTPD_WS_TYPE_TEXT, false);
+    say(c, "p", HTTPD_WS_TYPE_PING);
+    ticks(1);
+    wire_is(c, frame(0xA, "p"));
+
+    say(c, "cd", HTTPD_WS_TYPE_CONTINUE, true);
+    ticks(2);
+    wire_is(c, frame(0xA, "p") + text("abcd"));
+    LONGS_EQUAL(1, echo.got.size());
+}
+
+TEST(WsTransport, PongDoesNotBreakStartedFrame)
+{
+    net_client_t *c = connect();
+
+    say(c, "hello");
+    net_window(c, 3);
+    ticks(2);
+    say(c, "p", HTTPD_WS_TYPE_PING);
+    ticks(1);
+    net_window(c, NET_WINDOW_UNLIMITED);
+    ticks(2);
+
+    wire_is(c, text("hello") + frame(0xA, "p"));
+}
+
+TEST(WsTransport, DataWaitsForStartedPong)
+{
+    net_client_t *c = connect();
+
+    net_chunk(c, 1);
+    say(c, "ping", HTTPD_WS_TYPE_PING);
+    say(c, "hello");
+    ticks(10);
+
+    wire_is(c, frame(0xA, "ping") + text("hello"));
+}
+
+TEST(WsTransport, CloseIsAnsweredAndReported)
+{
+    net_client_t *c = connect();
+    const std::string normal("\x03\xe8", 2);        /* код 1000 */
+
+    say(c, normal, HTTPD_WS_TYPE_CLOSE);
+
+    wire_is(c, frame(0x8, normal));
+    CHECK_FALSE(net_open(c));
+    LONGS_EQUAL(1, echo.closed);
+}
+
+/* ── Медленный и пропавший клиент ───────────────────────────────────────── */
+
+TEST(WsTransport, PartialWritesKeepFrameIntact)
+{
+    net_client_t *c = connect();
+
+    net_window(c, 0);
+    say(c, "hello");
+    for (size_t i = 0; i < text("hello").size(); i++) {
+        ticks(2);
+        LONGS_EQUAL(0, echo.completed);
+        net_window(c, 1);
+    }
+    ticks(2);
+
+    wire_is(c, text("hello"));
+    LONGS_EQUAL(1, echo.completed);
+}
+
+TEST(WsTransport, ClientThatDoesNotReadIsClosed)
+{
+    net_client_t *slow = connect();
+    net_client_t *live = connect();
+
+    net_window(slow, 0);
+    say(slow, "hello");
+    ticks(2);
+    net_advance(DEAD_MS - 100);
+    ticks(1);
+    CHECK_TRUE(net_open(slow));
+
+    net_advance(200);
+    ticks(2);
+    CHECK_FALSE(net_open(slow));
+    LONGS_EQUAL(1, echo.closed);
+
+    say(live, "still here");
+    ticks(2);
+    wire_is(live, text("still here"));
+}
+
+TEST(WsTransport, LostLinkClosesSession)
+{
+    net_client_t *c = connect();
+
+    net_link_down(c);
+
+    CHECK_FALSE(net_open(c));
+    LONGS_EQUAL(1, echo.closed);
+}
+
+TEST(WsTransport, UnfinishedMessageIsNotDeliveredAfterDrop)
+{
+    net_client_t *c = connect();
+
+    say(c, "half", HTTPD_WS_TYPE_TEXT, false);
+    net_drop(c);
+    ticks(2);
+
+    LONGS_EQUAL(0, echo.got.size());
+    LONGS_EQUAL(1, echo.closed);
+}
+
+/* Дескриптор закрытой сессии живёт, пока её сообщение ждёт в очереди. */
+TEST(WsTransport, SendAfterCloseIsRefused)
+{
+    const std::string late("late");
+    net_client_t *c = connect();
+
+    echo.reply = false;
+    say(c, "last words");
+    net_drop(c);
+
+    LONGS_EQUAL(TRANSPORT_BAD_CALL, echo.send(echo.last_conn, late));
+}
+
+/* Новый клиент получает тот же номер сокета, пока сообщение прежнего ещё в
+ * очереди и кадр прежнего не дописан. */
+TEST(WsTransport, NewClientOnSameSocketGetsNothingFromOldOne)
+{
+    net_client_t *old = connect();
+
+    net_window(old, 3);
+    say(old, "first");
+    ticks(2);
+    say(old, "second");
+    net_drop(old);
+    net_client_t *fresh = connect();
+    LONGS_EQUAL(net_fd(old), net_fd(fresh));
+    echo.reply = false;
+    ticks(3);
+    wire_is(fresh, "");
+
+    echo.reply = true;
+    say(fresh, "mine");
+    ticks(2);
+    wire_is(fresh, text("mine"));
+}
+
+/* ── Пределы ────────────────────────────────────────────────────────────── */
+
+TEST(WsTransport, SendLimit)
+{
+    net_client_t *c = connect();
+    const std::string fits(SEND_MAX, 'x');
+
+    say(c, fits);
+    ticks(2);
+    wire_is(c, text(fits));
+
+    const void *conn = echo.queue.begin()->first;
+    LONGS_EQUAL(TRANSPORT_BAD_CALL, echo.send(conn, std::string(SEND_MAX + 1, 'x')));
+    LONGS_EQUAL(TRANSPORT_BAD_CALL, echo.send(conn, ""));
+}
+
+TEST(WsTransport, ReceiveLimitForOneFrame)
+{
+    echo.reply = false;
+    net_client_t *c = connect();
+
+    say(c, std::string(MESSAGE_MAX, 'x'));
+    ticks(1);
+    LONGS_EQUAL(1, echo.got.size());
+    LONGS_EQUAL(MESSAGE_MAX, echo.got[0].size());
+
+    say(c, std::string(MESSAGE_MAX + 1, 'x'));
+    ticks(1);
+    LONGS_EQUAL(1, echo.got.size());
+    CHECK_FALSE(net_open(c));
+}
+
+TEST(WsTransport, ReceiveLimitForFragments)
+{
+    echo.reply = false;
+    net_client_t *c = connect();
+
+    say(c, std::string(MESSAGE_MAX, 'x'), HTTPD_WS_TYPE_TEXT, false);
+    say(c, "y", HTTPD_WS_TYPE_CONTINUE, true);
+    ticks(1);
+
+    LONGS_EQUAL(0, echo.got.size());
+    CHECK_FALSE(net_open(c));
+}
+
+TEST(WsTransport, FullReceiveQueueClosesClient)
+{
+    echo.reply = false;
+    net_client_t *c = connect();
+
+    for (int i = 0; i < QUEUE_MAX; i++)
+        say(c, "m");
+    CHECK_TRUE(net_open(c));
+    say(c, "one too many");
+
+    CHECK_FALSE(net_open(c));
+    LONGS_EQUAL(1, echo.closed);
+}
+
+/* Сообщение в очереди занимает на байт больше своей длины. */
+TEST(WsTransport, ReceiveQueueByteLimit)
+{
+    echo.reply = false;
+    net_client_t *c = connect();
+    const std::string first(QUEUE_BYTES - MESSAGE_MAX - 1, 'a');
+    const std::string second(MESSAGE_MAX, 'b');
+
+    say(c, first);
+    say(c, second);
+    CHECK_TRUE(net_open(c));
+    ticks(1);
+    LONGS_EQUAL(2, echo.got.size());
+    CHECK_TRUE(echo.got[0] == first);
+    CHECK_TRUE(echo.got[1] == second);
+
+    say(c, first + "a");
+    CHECK_TRUE(net_open(c));
+    say(c, second);
+    CHECK_FALSE(net_open(c));
+}
+
+TEST(WsTransport, ExtraClientIsRefusedPolitely)
+{
+    for (int i = 0; i < CLIENTS_MAX; i++)
+        CHECK_TRUE(net_open(connect()));
+
+    net_client_t *extra = connect();
+
+    CHECK_FALSE(net_open(extra));
+    LONGS_EQUAL(CLIENTS_MAX, echo.established);
+    wire_is(extra, frame(0x8, "\x03\xf5" "busy: too many WebSocket clients"));  /* 1013 */
+
+    net_drop(opened[0]);
+    CHECK_TRUE(net_open(connect()));
+}
+
+/* ── Поток ──────────────────────────────────────────────────────────────── */
+
+/* Сообщения разной длины, сокет принимает случайными порциями. Зерно постоянное,
+ * поэтому падение повторяется. */
+TEST(WsTransport, RandomTrafficComesBackInOrder)
+{
+    uint32_t seed = 1;
+    auto rnd = [&seed](uint32_t n) {
+        seed = seed * 1103515245u + 12345u;
+        return (seed >> 16) % n;
+    };
+    net_client_t *c[3] = { connect(), connect(), connect() };
+    std::string want[3];
+
+    for (int step = 0; step < 2000; step++) {
+        int i = (int)rnd(3);
+        std::string body(1 + rnd(300), (char)('a' + rnd(26)));
+
+        say(c[i], body);
+        want[i] += text(body);
+        net_window(c[rnd(3)], (int)rnd(400));
+        ticks(1);
+        if (step % 8 == 0) {
+            for (net_client_t *one : c)
+                net_window(one, NET_WINDOW_UNLIMITED);
+            ticks(4);
+        }
+    }
+    for (net_client_t *one : c)
+        net_window(one, NET_WINDOW_UNLIMITED);
+    ticks(20);
+
+    for (int i = 0; i < 3; i++)
+        wire_is(c[i], want[i]);
+    LONGS_EQUAL(2000, echo.completed);
+    LONGS_EQUAL(0, echo.errors);
+}
