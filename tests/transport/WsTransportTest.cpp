@@ -476,6 +476,22 @@ TEST(WsTransport, ExtraClientIsRefusedPolitely)
     CHECK_TRUE(net_open(connect()));
 }
 
+/* Отказов больше, чем дескрипторов в пуле (их вдвое больше, чем соединений). */
+TEST(WsTransport, RefusedClientsDoNotUseUpSlots)
+{
+    for (int i = 0; i < CLIENTS_MAX; i++)
+        connect();
+    for (int i = 0; i < 3 * CLIENTS_MAX; i++)
+        CHECK_FALSE(net_open(connect()));
+    LONGS_EQUAL(CLIENTS_MAX, echo.established);
+
+    net_drop(opened[0]);
+    net_client_t *c = connect();
+    say(c, "hello");
+    ticks(2);
+    wire_is(c, text("hello"));
+}
+
 /* ── Поток ──────────────────────────────────────────────────────────────── */
 
 /* Сообщения разной длины, сокет принимает случайными порциями. Зерно постоянное,

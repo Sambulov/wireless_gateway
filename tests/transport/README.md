@@ -1,6 +1,7 @@
 # Транспорт WebSocket без шлюза
 
     make run
+    make run_few_conns    # соединений у транспорта меньше, чем сокетов у порта
 
 Настоящие `main/ws_transport.c`, `ws_out.c` и `ws_msg.c`. Снизу вместо httpd,
 сокетов и FreeRTOS — `stubs/net_stub.c`, сверху вместо API_core — эхо из теста.

@@ -1137,7 +1137,7 @@ static ws_transport_conn_t *conn_open(httpd_req_t *req, int fd) {
     /* Слотов у экземпляра столько, сколько задано конфигурацией проекта. Порт
      * держит на один сокет больше, поэтому лишний клиент доходит сюда — и
      * получает вежливый отказ (кадр CLOSE 1013), а не молчание. */
-    if (conn_list_count(module) >= (int)CONFIG_WEB_SOCKET_MAX_CLIENTS) {
+    if (conn_list_count(module) >= WS_CONN_MAX) {
         ESP_LOGW(TAG, "WS-клиентов уже %d, отказываю fd=%d",
                  conn_list_count(module), fd);
         return NULL;

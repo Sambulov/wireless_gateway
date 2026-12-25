@@ -4,6 +4,7 @@
 ROOT     := ../..
 CPPUTEST := $(ROOT)/tests/cpputest/build_host/install
 BUILD    := build
+CONNS    := 10
 
 INCLUDES := \
     -Istubs \
@@ -13,9 +14,9 @@ INCLUDES := \
     -I$(ROOT)/main \
     -I$(CPPUTEST)/include
 
-# Те же значения, что в sdkconfig прошивки.
+# По умолчанию те же значения, что в sdkconfig прошивки.
 CONFIG := \
-    -DCONFIG_WS_TRANSPORT_MAX_CONNS=10 \
+    -DCONFIG_WS_TRANSPORT_MAX_CONNS=$(CONNS) \
     -DCONFIG_WEB_SOCKET_MAX_CLIENTS=10 \
     -DCONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=1
 
@@ -36,12 +37,16 @@ CPP_SRCS := AllTests.cpp WsTransportTest.cpp
 OBJS   := $(C_SRCS:%.c=$(BUILD)/%.o) $(CPP_SRCS:%.cpp=$(BUILD)/%.o)
 TARGET := $(BUILD)/transport_tests
 
-.PHONY: all run clean
+.PHONY: all run run_few_conns clean
 
 all: $(TARGET)
 
 run: $(TARGET)
 	$< -v
+
+# Соединений у транспорта меньше, чем WS-сокетов у порта: Kconfig это разрешает.
+run_few_conns:
+	$(MAKE) run CONNS=4 BUILD=$(BUILD)/conns4
 
 $(OBJS): Makefile
 
