@@ -128,7 +128,7 @@ typedef struct {
 #define WS_TX_FRAMES_PER_CYCLE 8
 /* Сколько кадр может висеть без прогресса, прежде чем клиент считается пропавшим. */
 #define WS_OUT_DEAD_MS   20000u
-/* Сколько ответ на CLOSE ждёт, пока допишется начатый кадр данных. Всё это время
+/* Сколько ответ на CLOSE ждёт конца начатого кадра и места в сокете. Всё это время
  * стоит задача httpd, поэтому недолго. */
 #define WS_CLOSE_WAIT_MS 100u
 /* Сколько принятых сообщений разбираем за один такт транспорта. */
@@ -624,8 +624,7 @@ static uint8_t ws_conn_flush_once(ws_transport_module_t *m, ws_transport_conn_t 
 /* Дослать управляющий кадр (PONG/CLOSE) — правила в ws_out.h: только на
  * границе кадров данных; начатый держит данные до конца; свой детектор «не
  * принимает». fd «не наш» — кадр бросается: писать его некуда. */
-static ws_out_ctrl_result_t ws_conn_ctrl_flush(ws_transport_conn_t *conn, uint32_t now,
-                                               uint32_t dead_ticks) {
+static ws_out_ctrl_result_t ws_conn_ctrl_flush(ws_transport_conn_t *conn) {
     if((conn == NULL) || (conn->fd < 0)) return WS_OUT_CTRL_IDLE;
     uint8_t ours = conn_is_ours(conn);            /* fd мог уйти другому сокету */
     platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
@@ -634,7 +633,10 @@ static ws_out_ctrl_result_t ws_conn_ctrl_flush(ws_transport_conn_t *conn, uint32
         ws_out_ctrl_drop(&conn->out);
         r = WS_OUT_CTRL_IDLE;
     } else {
-        r = ws_out_ctrl_flush(&conn->out, conn_write, conn, now, dead_ticks);
+        /* Время — под замком: взятое раньше может оказаться старше ctrl_since, который
+         * тем временем обновила другая задача, и живой клиент сошёл бы за пропавшего. */
+        r = ws_out_ctrl_flush(&conn->out, conn_write, conn, platform_tick(),
+                              platform_ms_to_ticks(WS_OUT_DEAD_MS));
     }
     platform_mutex_give(ws_frame_lock);
     return r;
@@ -652,7 +654,7 @@ static void ws_out_pump(ws_transport_module_t *m) {
 
         /* Управляющий кадр идёт впереди данных, но на границе кадров; пока он
          * не дописан, данные этого соединения ждут. */
-        ws_out_ctrl_result_t ctrl = ws_conn_ctrl_flush(conn, platform_tick(), dead_ticks);
+        ws_out_ctrl_result_t ctrl = ws_conn_ctrl_flush(conn);
         if(ctrl == WS_OUT_CTRL_DEAD) {
             conn_close_session(conn, "клиент не принимает управляющий кадр");
             continue;
@@ -992,9 +994,9 @@ static void close_send(ws_transport_conn_t *conn) {
     uint32_t start = platform_tick();
     uint32_t limit = platform_ms_to_ticks(WS_CLOSE_WAIT_MS);
     for(;;) {
-        if(ws_conn_ctrl_flush(conn, platform_tick(), limit) == WS_OUT_CTRL_DEAD) return;
+        if(ws_conn_ctrl_flush(conn) == WS_OUT_CTRL_DEAD) return;
         platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
-        /* tx_dead — такт уже получил ошибку сокета, дописывать нечего. */
+        /* tx_dead — клиента уже закрывают или сокет не наш, дописывать нечего. */
         uint8_t wait = ws_out_ctrl_pending(&conn->out) && !conn->tx_dead;
         platform_mutex_give(ws_frame_lock);
         if(!wait || ((uint32_t)(platform_tick() - start) >= limit)) return;
@@ -1038,8 +1040,8 @@ static esp_err_t ws_httpd_control_frame(ws_transport_conn_t *conn, httpd_req_t *
         platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
         ws_out_ctrl_stage(&conn->out, opcode, payload, f->len, platform_tick());
         platform_mutex_give(ws_frame_lock);
-        /* PONG отправит такт. CLOSE ждать такта не может: httpd снимет сессию сразу
-         * после этого обработчика. */
+        /* PONG отправит такт. CLOSE ждать такта не может: httpd просит закрыть сессию,
+         * как только этот обработчик вернётся. */
         if(opcode == 0x8) close_send(conn);
     }
     return ESP_OK;

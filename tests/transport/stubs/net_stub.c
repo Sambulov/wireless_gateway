@@ -33,6 +33,7 @@ struct net_client {
     int chunk;
     int broken;
     int rate;                       /* 0 — окном управляет тест */
+    int ws_close;                   /* CLOSE получен: httpd кадры больше не разбирает */
     httpd_req_t req;
     event_t link;
     uint8_t *rx;                    /* поток от клиента и сколько из него прочитано */
@@ -49,6 +50,9 @@ static net_client_t *clients[NET_CLIENTS_MAX];
 static size_t client_count;
 static uint16_t next_port = 40000;
 static int close_refused;
+static void (*peer_check_hook)(void *ctx);
+static void *peer_check_ctx;
+static int alloc_fail_in;
 
 /* ── Замки и время (platform.h) ─────────────────────────────────────────── */
 
@@ -98,6 +102,15 @@ int net_locks_held(void)
 }
 
 void net_advance(uint32_t ms) { now_ms += ms; }
+
+/* ── Память транспорта (подмена malloc и realloc — в Makefile) ──────────── */
+
+void net_fail_alloc(int nth) { alloc_fail_in = nth; }
+
+static int alloc_fails(void) { return (alloc_fail_in > 0) && (--alloc_fail_in == 0); }
+
+void *net_malloc(size_t size) { return alloc_fails() ? NULL : malloc(size); }
+void *net_realloc(void *p, size_t size) { return alloc_fails() ? NULL : realloc(p, size); }
 
 /* ── Задачи (FreeRTOS) ──────────────────────────────────────────────────── */
 
@@ -292,13 +305,16 @@ void net_frame(net_client_t *c, httpd_ws_type_t type, const void *data, size_t l
     rx_put(c, data, len, net_mask);
 
     c->req.method = 0;              /* кадр, а не рукопожатие */
-    while (c->open && rx_get(c, &c->rx_first, 1)) {
-        esp_err_t err = c->srv->cb.handler(&c->req);
-
-        if ((err != ESP_OK) || ((c->rx_first & 0x0f) == HTTPD_WS_TYPE_CLOSE))
-            c->close_asked = 1;
+    while (c->open && !c->ws_close && rx_get(c, &c->rx_first, 1)) {
+        c->ws_close = ((c->rx_first & 0x0f) == HTTPD_WS_TYPE_CLOSE);
+        if (c->srv->cb.handler(&c->req) != ESP_OK)
+            session_end(c);
         sessions_close_asked();
     }
+    /* После CLOSE httpd просит закрыть сессию сам себя — через ту же очередь работ. */
+    if (c->open && c->ws_close)
+        web_server_session_close(c->srv, c->fd);
+    sessions_close_asked();
 }
 
 void net_close_socket(net_client_t *c) { c->open = 0; }
@@ -314,7 +330,13 @@ void net_window(net_client_t *c, int bytes) { c->window = bytes; }
 void net_chunk(net_client_t *c, int bytes) { c->chunk = bytes; }
 void net_break_writes(net_client_t *c) { c->broken = 1; }
 void net_rate(net_client_t *c, int bytes) { c->rate = bytes; }
-void net_refuse_close_requests(void) { close_refused = 1; }
+void net_refuse_close_requests(int on) { close_refused = on; }
+
+void net_during_peer_check(void (*fn)(void *ctx), void *ctx)
+{
+    peer_check_hook = fn;
+    peer_check_ctx = ctx;
+}
 
 const uint8_t *net_wire(const net_client_t *c, size_t *len)
 {
@@ -338,6 +360,8 @@ void net_reset(void)
     }
     client_count = 0;
     close_refused = 0;
+    peer_check_hook = NULL;
+    alloc_fail_in = 0;
     memset(servers, 0, sizeof(servers));
     /* Проваленный тест мог уйти из-под замка. */
     for (net_mutex_t *m = mutexes; m != NULL; m = m->next)
@@ -389,7 +413,11 @@ int net_stub_getpeername(int fd, struct sockaddr *addr, socklen_t *len)
 {
     const net_client_t *c = client_by_fd(fd);
     struct sockaddr_in6 sa = { .sin6_family = AF_INET6 };
+    void (*hook)(void *ctx) = peer_check_hook;
 
+    peer_check_hook = NULL;
+    if (hook != NULL)
+        hook(peer_check_ctx);
     if (c == NULL)
         return -1;
     memcpy(&sa.sin6_addr, c->ip, sizeof(c->ip));

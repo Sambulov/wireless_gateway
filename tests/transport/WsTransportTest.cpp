@@ -466,6 +466,50 @@ TEST(WsTransport, CloseWaitsForRoomInSocket)
     wire_is(c, frame(0x8, ""));
 }
 
+/* PONG застрял задолго до CLOSE: срок ожидания считается от CLOSE. */
+TEST(WsTransport, CloseWaitsForPongStuckLongAgo)
+{
+    net_client_t *c = connect();
+
+    net_window(c, 1);
+    say(c, "p", HTTPD_WS_TYPE_PING);
+    ticks(1);
+    net_advance(2 * CLOSE_WAIT_MS);
+    net_rate(c, 100);
+    say(c, "", HTTPD_WS_TYPE_CLOSE);
+
+    wire_is(c, frame(0xA, "p") + frame(0x8, ""));
+}
+
+/* Пока httpd сверяет адрес, такт миллисекундой позже дописывает часть CLOSE. */
+TEST(WsTransport, CloseSurvivesCycleRunningDuringPeerCheck)
+{
+    net_client_t *c = connect();
+
+    net_window(c, 0);
+    net_rate(c, 1);
+    net_during_peer_check([](void *) { net_advance(1); net_tick(); }, nullptr);
+    say(c, "", HTTPD_WS_TYPE_CLOSE);
+
+    wire_is(c, frame(0x8, ""));
+}
+
+TEST(WsTransport, CloseIsAnsweredOnceEvenIfHttpdRefusesRequest)
+{
+    net_client_t *c = connect();
+
+    net_refuse_close_requests(1);
+    say(c, "", HTTPD_WS_TYPE_CLOSE);
+    say(c, "ignored");
+    ticks(2);
+    CHECK_TRUE(net_open(c));
+    net_drop(c);
+
+    wire_is(c, frame(0x8, ""));
+    LONGS_EQUAL(0, echo.got.size());
+    LONGS_EQUAL(1, echo.closed);
+}
+
 TEST(WsTransport, CloseDoesNotWaitForBrokenSocket)
 {
     net_client_t *c = connect();
@@ -550,6 +594,24 @@ TEST(WsTransport, ClientThatDoesNotReadPongIsClosed)
     net_advance(200);
     ticks(2);
     CHECK_FALSE(net_open(c));
+}
+
+/* PING приходит, пока такт сверяет адрес: PONG поставлен позже, чем такт взял время. */
+TEST(WsTransport, PingDuringPeerCheckDoesNotLookLikeDeadClient)
+{
+    net_client_t *c = connect();
+
+    net_window(c, 0);
+    net_during_peer_check([](void *ctx) {
+        net_advance(1);
+        net_frame((net_client_t *)ctx, HTTPD_WS_TYPE_PING, "p", 1, 1);
+    }, c);
+    ticks(2);
+    CHECK_TRUE(net_open(c));
+
+    net_window(c, NET_WINDOW_UNLIMITED);
+    ticks(1);
+    wire_is(c, frame(0xA, "p"));
 }
 
 TEST(WsTransport, WriteErrorClosesSession)
@@ -749,7 +811,7 @@ TEST(WsTransport, UnreadBodyClosesClientEvenIfHttpdRefusesRequest)
     net_client_t *fragments = connect();
     net_client_t *control = connect();
 
-    net_refuse_close_requests();
+    net_refuse_close_requests(1);
     say(one_frame, hidden_pongs(MESSAGE_MAX / 6 + 1));
     say(fragments, std::string(MESSAGE_MAX, 'x'), HTTPD_WS_TYPE_TEXT, false);
     say(fragments, hidden_pongs(1), HTTPD_WS_TYPE_CONTINUE, true);

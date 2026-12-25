@@ -64,7 +64,14 @@ void net_tick(void);
 void net_advance(uint32_t ms);
 
 /* httpd не принимает просьбы закрыть сессию (его очередь работ полна). */
-void net_refuse_close_requests(void);
+void net_refuse_close_requests(int on);
+
+/* Один раз вызвать fn посреди следующей сверки адреса клиента: на приборе getpeername
+ * отдаёт процессор, и другая задача успевает поработать с тем же соединением. */
+void net_during_peer_check(void (*fn)(void *ctx), void *ctx);
+
+/* Транспорту не хватит памяти: nth-е выделение, считая с единицы, вернёт NULL. */
+void net_fail_alloc(int nth);
 
 /* Сколько замков сейчас не в порядке — взято или отдано лишний раз. Между
  * вызовами транспорта должно быть ноль. */

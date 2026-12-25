@@ -48,6 +48,9 @@ run: $(TARGET)
 run_few_conns:
 	$(MAKE) run CONNS=4 BUILD=$(BUILD)/conns4
 
+# Нехватку памяти под сообщение устраивает тест (net_fail_alloc).
+$(BUILD)/ws_transport.o $(BUILD)/ws_msg.o: FLAGS += -Dmalloc=net_malloc -Drealloc=net_realloc
+
 $(OBJS): Makefile
 
 $(TARGET): $(OBJS)
