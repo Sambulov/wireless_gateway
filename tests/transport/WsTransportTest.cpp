@@ -41,6 +41,18 @@ static std::string frame(uint8_t opcode, const std::string &body)
 
 static std::string text(const std::string &body) { return frame(0x1, body); }
 
+/* Тело, которое на проводе само выглядит кадрами: n пустых PONG по 6 байт. */
+static std::string hidden_pongs(size_t n)
+{
+    std::string body;
+
+    for (size_t i = 0; i < n; i++)
+        body += std::string("\x8a\x80\0\0\0\0", 6);
+    for (size_t i = 0; i < body.size(); i++)
+        body[i] ^= (char)net_mask[i % 4];
+    return body;
+}
+
 struct Echo {
     transport_t *tr = nullptr;
     delegate_t delegate = {};
@@ -727,6 +739,25 @@ TEST(WsTransport, ReceiveLimitForFragments)
 
     LONGS_EQUAL(0, echo.got.size());
     CHECK_FALSE(net_open(c));
+}
+
+/* Тело слишком длинного кадра не прочитано, поэтому закрытие не может зависеть от
+ * того, примет ли httpd просьбу о нём. */
+TEST(WsTransport, UnreadBodyClosesClientEvenIfHttpdRefusesRequest)
+{
+    net_client_t *one_frame = connect();
+    net_client_t *fragments = connect();
+    net_client_t *control = connect();
+
+    net_refuse_close_requests();
+    say(one_frame, hidden_pongs(MESSAGE_MAX / 6 + 1));
+    say(fragments, std::string(MESSAGE_MAX, 'x'), HTTPD_WS_TYPE_TEXT, false);
+    say(fragments, hidden_pongs(1), HTTPD_WS_TYPE_CONTINUE, true);
+    say(control, hidden_pongs(CONTROL_MAX / 6 + 1), HTTPD_WS_TYPE_PING);
+
+    CHECK_FALSE(net_open(one_frame));
+    CHECK_FALSE(net_open(fragments));
+    CHECK_FALSE(net_open(control));
 }
 
 TEST(WsTransport, FullReceiveQueueClosesClient)

@@ -1012,8 +1012,7 @@ static esp_err_t ws_httpd_control_frame(ws_transport_conn_t *conn, httpd_req_t *
     if(f->len > WS_CONTROL_PAYLOAD_MAX_LEN) {
         ESP_LOGW(TAG, "Управляющий кадр длиной %u — не по RFC 6455, закрываю fd=%d",
                  (unsigned)f->len, fd);
-        web_server_session_close(conn->module->server, fd);
-        return ESP_OK;
+        return ESP_FAIL;
     }
     /* Payload надо вычитать из сокета, даже если он не нужен: иначе следующий
      * кадр разберётся не с начала. */
@@ -1046,6 +1045,9 @@ static esp_err_t ws_httpd_control_frame(ws_transport_conn_t *conn, httpd_req_t *
     return ESP_OK;
 }
 
+/* ESP_FAIL отсюда — «закрыть сессию сразу». Если тело кадра не прочитано, годится
+ * только он: просьба web_server_session_close исполняется позже и может не пройти, а
+ * httpd тем временем разобрал бы тело как следующий кадр. */
 static esp_err_t ws_httpd_handler(httpd_req_t *req) {
     int fd = httpd_req_to_sockfd(req);
 
@@ -1085,15 +1087,12 @@ static esp_err_t ws_httpd_handler(httpd_req_t *req) {
     if (f.len > TRANSPORT_FRAME_MAX_LEN) {
         ESP_LOGW(TAG, "Кадр %u байт больше предела %d — закрываю fd=%d",
                  (unsigned)f.len, TRANSPORT_FRAME_MAX_LEN, fd);
-        web_server_session_close(conn->module->server, fd);
-        return ESP_OK;
+        return ESP_FAIL;
     }
 
     if(f.type == HTTPD_WS_TYPE_CONTINUE) {
         if(conn->msg == NULL) {
-            /* Продолжение без начала: склеивать не с чем. Тело осталось в сокете, и
-             * httpd разобрал бы его как следующий кадр — ошибка велит ему закрыть
-             * сессию сразу, не читая дальше. */
+            /* Продолжение без начала: склеивать не с чем. */
             ESP_LOGW(TAG, "Продолжение без начала сообщения, закрываю fd=%d", fd);
             return ESP_FAIL;
         }
@@ -1102,8 +1101,7 @@ static esp_err_t ws_httpd_handler(httpd_req_t *req) {
             ESP_LOGW(TAG, "Сообщение больше %d байт — закрываю fd=%d",
                      TRANSPORT_MESSAGE_MAX_LEN, fd);
             drop_message(conn);
-            web_server_session_close(conn->module->server, fd);
-            return ESP_OK;
+            return ESP_FAIL;
         }
         f.payload = dst;
         if(f.len) {
@@ -1129,8 +1127,7 @@ static esp_err_t ws_httpd_handler(httpd_req_t *req) {
     uint8_t *dst = msg_reserve(conn, f.len);
     if(dst == NULL) {
         ESP_LOGW(TAG, "Нет памяти под кадр %u байт, закрываю fd=%d", (unsigned)f.len, fd);
-        web_server_session_close(conn->module->server, fd);
-        return ESP_OK;
+        return ESP_FAIL;
     }
     f.payload = dst;
     if(f.len) {
