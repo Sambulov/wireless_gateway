@@ -26,7 +26,7 @@ struct net_client {
     web_server_t *srv;
     int fd;
     int open;
-    int close_asked;
+    int close_asked;                /* сколько просьб принято */
     uint8_t ip[16];
     uint16_t port;
     int window;
@@ -50,6 +50,8 @@ static net_client_t *clients[NET_CLIENTS_MAX];
 static size_t client_count;
 static uint16_t next_port = 40000;
 static int close_refused;
+static int close_held;
+static int link_down_on_subscribe;
 static void (*peer_check_hook)(void *ctx);
 static void *peer_check_ctx;
 static int alloc_fail_in;
@@ -200,6 +202,8 @@ static void session_end(net_client_t *c)
 /* httpd закрывает сессию не внутри запроса на закрытие, а позже, своей задачей. */
 static void sessions_close_asked(void)
 {
+    if (close_held)
+        return;
     for (size_t i = 0; i < client_count; i++)
         if (clients[i]->open && clients[i]->close_asked)
             session_end(clients[i]);
@@ -331,6 +335,9 @@ void net_chunk(net_client_t *c, int bytes) { c->chunk = bytes; }
 void net_break_writes(net_client_t *c) { c->broken = 1; }
 void net_rate(net_client_t *c, int bytes) { c->rate = bytes; }
 void net_refuse_close_requests(int on) { close_refused = on; }
+void net_hold_close_requests(int on) { close_held = on; }
+int net_close_requests(const net_client_t *c) { return c->close_asked; }
+void net_link_down_on_subscribe(void) { link_down_on_subscribe = 1; }
 
 void net_during_peer_check(void (*fn)(void *ctx), void *ctx)
 {
@@ -360,6 +367,8 @@ void net_reset(void)
     }
     client_count = 0;
     close_refused = 0;
+    close_held = 0;
+    link_down_on_subscribe = 0;
     peer_check_hook = NULL;
     alloc_fail_in = 0;
     memset(servers, 0, sizeof(servers));
@@ -436,6 +445,10 @@ uint8_t net_link_subscribe(int sock, delegate_t *delegate)
     if (c == NULL)
         return 0;
     event_subscribe(&c->link, delegate);
+    if (link_down_on_subscribe) {
+        link_down_on_subscribe = 0;
+        event_raise(&c->link, c, NULL);
+    }
     return 1;
 }
 
@@ -469,7 +482,7 @@ uint8_t web_server_session_close(web_server_t *srv, int fd)
 
     if ((c == NULL) || (c->srv != srv) || close_refused)
         return 0;
-    c->close_asked = 1;
+    c->close_asked++;
     return 1;
 }
 

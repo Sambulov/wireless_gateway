@@ -19,6 +19,7 @@ static const size_t SEND_MAX = 8192;        /* WS_OUT_MAX */
 static const size_t MESSAGE_MAX = 16384;    /* TRANSPORT_MESSAGE_MAX_LEN */
 static const uint32_t DEAD_MS = 20000;      /* WS_OUT_DEAD_MS */
 static const uint32_t CLOSE_WAIT_MS = 100;  /* WS_CLOSE_WAIT_MS */
+static const uint32_t CLOSE_GRACE_MS = 1000; /* WS_CLOSE_GRACE_MS */
 static const int CLIENTS_MAX = CONFIG_WS_TRANSPORT_MAX_CONNS;
 static const size_t CONTROL_MAX = 125;      /* WS_CONTROL_PAYLOAD_MAX_LEN */
 static const int QUEUE_MAX = 16;            /* WS_RECV_QUEUE_MAX */
@@ -510,6 +511,45 @@ TEST(WsTransport, CloseIsAnsweredOnceEvenIfHttpdRefusesRequest)
     LONGS_EQUAL(1, echo.closed);
 }
 
+/* Клиент ответ получил и ждёт, пока соединение закроет сервер (RFC 6455 §7.1.1): сам
+ * он больше ничего не пришлёт, и httpd свою просьбу не повторит. */
+TEST(WsTransport, ClosedClientIsDroppedAfterHttpdRefusedItsOwnRequest)
+{
+    net_client_t *c = connect();
+
+    net_refuse_close_requests(1);
+    say(c, "", HTTPD_WS_TYPE_CLOSE);
+    net_refuse_close_requests(0);
+    net_advance(CLOSE_GRACE_MS - 10);
+    ticks(1);
+    CHECK_TRUE(net_open(c));
+    net_advance(10);
+    ticks(1);
+
+    CHECK_FALSE(net_open(c));
+    LONGS_EQUAL(1, echo.closed);
+}
+
+/* На CLOSE о закрытии просит сам httpd, вторая просьба лишняя. */
+TEST(WsTransport, CloseIsRequestedOnce)
+{
+    net_client_t *c = connect();
+    net_client_t *broken = connect();
+
+    net_hold_close_requests(1);
+    say(c, "", HTTPD_WS_TYPE_CLOSE);
+    net_link_down(c);
+    net_window(broken, 3);
+    say(broken, "hello");
+    ticks(2);
+    net_break_writes(broken);
+    say(broken, "", HTTPD_WS_TYPE_CLOSE);
+    ticks(10);
+
+    LONGS_EQUAL(1, net_close_requests(c));
+    LONGS_EQUAL(1, net_close_requests(broken));
+}
+
 TEST(WsTransport, CloseDoesNotWaitForBrokenSocket)
 {
     net_client_t *c = connect();
@@ -626,6 +666,70 @@ TEST(WsTransport, CloseRequestIsRepeatedUntilHttpdTakesIt)
 
     net_refuse_close_requests(0);
     ticks(1);
+    CHECK_FALSE(net_open(c));
+    LONGS_EQUAL(1, echo.closed);
+}
+
+/* Счётчик тиков перевалил за половину диапазона: при тике в 1 мс это 25 суток. */
+TEST(WsTransport, LostLinkClosesSessionAfterLongUptime)
+{
+    net_advance(0x80000000u);
+    net_client_t *c = connect();
+    net_link_down(c);
+    ticks(1);
+    net_advance(0x80000000u);
+
+    CHECK_FALSE(net_open(c));
+}
+
+TEST(WsTransport, AcceptedCloseRequestIsNotRepeated)
+{
+    net_client_t *c = connect();
+
+    net_hold_close_requests(1);
+    net_link_down(c);
+    ticks(10);
+    LONGS_EQUAL(1, net_close_requests(c));
+
+    net_hold_close_requests(0);
+    ticks(1);
+    CHECK_FALSE(net_open(c));
+}
+
+/* Слот уходит новому клиенту, пока такт сверяет адрес прежнего, и нового тоже надо
+ * закрыть: такт не должен снять его просьбу вместо просьбы прежнего. */
+TEST(WsTransport, CloseRequestOfNewClientSurvivesReuseOfSlot)
+{
+    static net_client_t *old, *fresh;
+    old = connect();
+    fresh = nullptr;
+
+    net_refuse_close_requests(1);
+    net_link_down(old);
+    /* Первая сверка такта — перед записью, вторая — перед закрытием. */
+    net_during_peer_check([](void *) {
+        net_during_peer_check([](void *) {
+            net_drop(old);
+            fresh = net_connect(net_server(GW_IFACE_AP));
+            net_link_down(fresh);
+        }, nullptr);
+    }, nullptr);
+    ticks(1);
+    CHECK_TRUE(fresh != nullptr);
+    opened.push_back(fresh);
+    net_refuse_close_requests(0);
+    ticks(2);
+
+    CHECK_FALSE(net_open(fresh));
+}
+
+TEST(WsTransport, LinkLostWhileConnectionOpensClosesSession)
+{
+    net_link_down_on_subscribe();
+    net_during_peer_check([](void *) { net_tick(); }, nullptr);
+    net_client_t *c = connect();
+    ticks(1);
+
     CHECK_FALSE(net_open(c));
     LONGS_EQUAL(1, echo.closed);
 }

@@ -44,6 +44,8 @@ void net_drop(net_client_t *c);
 void net_close_socket(net_client_t *c);
 /* Пропал линк: сообщает учёт соединений (net_link). */
 void net_link_down(net_client_t *c);
+/* У следующего клиента линк пропадёт сразу после того, как транспорт на него подпишется. */
+void net_link_down_on_subscribe(void);
 
 /* Сколько ещё байт примет сокет клиента (по умолчанию — без предела). */
 #define NET_WINDOW_UNLIMITED (-1)
@@ -65,6 +67,10 @@ void net_advance(uint32_t ms);
 
 /* httpd не принимает просьбы закрыть сессию (его очередь работ полна). */
 void net_refuse_close_requests(int on);
+/* httpd просьбы принимает, но пока занят и не исполняет. */
+void net_hold_close_requests(int on);
+/* Сколько просьб закрыть этого клиента httpd принял. */
+int  net_close_requests(const net_client_t *c);
 
 /* Один раз вызвать fn посреди следующей сверки адреса клиента: на приборе getpeername
  * отдаёт процессор, и другая задача успевает поработать с тем же соединением. */
