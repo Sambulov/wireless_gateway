@@ -128,6 +128,9 @@ typedef struct {
 #define WS_TX_FRAMES_PER_CYCLE 8
 /* Сколько кадр может висеть без прогресса, прежде чем клиент считается пропавшим. */
 #define WS_OUT_DEAD_MS   20000u
+/* Сколько ответ на CLOSE ждёт, пока допишется начатый кадр данных. Всё это время
+ * стоит задача httpd, поэтому недолго. */
+#define WS_CLOSE_WAIT_MS 100u
 /* Сколько принятых сообщений разбираем за один такт транспорта. */
 #define WS_DELIVER_PER_CYCLE 8
 
@@ -982,6 +985,20 @@ static void deliver_message(ws_transport_conn_t *conn) {
     drop_message(conn);
 }
 
+/* Дождаться, пока такт отправит управляющий кадр. Не успел за WS_CLOSE_WAIT_MS —
+ * клиент не читает, ответа не будет. */
+static void ctrl_wait_sent(ws_transport_conn_t *conn) {
+    uint32_t start = platform_tick();
+    uint32_t limit = platform_ms_to_ticks(WS_CLOSE_WAIT_MS);
+    while((uint32_t)(platform_tick() - start) < limit) {
+        platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
+        uint8_t pending = ws_out_ctrl_pending(&conn->out);
+        platform_mutex_give(ws_frame_lock);
+        if(!pending) return;
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+
 /* Управляющие кадры обрабатывает транспорт: ядру PING/PONG/CLOSE не отдаются ни
  * при каких условиях, а PONG и CLOSE за нас никто не отправит. */
 static esp_err_t ws_httpd_control_frame(ws_transport_conn_t *conn, httpd_req_t *req,
@@ -1016,6 +1033,7 @@ static esp_err_t ws_httpd_control_frame(ws_transport_conn_t *conn, httpd_req_t *
          * («invalid opcode»). Поэтому кадр кладём в дескриптор, а отправит его
          * ТАКТ транспорта под ws_frame_lock, в очередь с кадрами данных. */
         uint8_t opcode = (f->type == HTTPD_WS_TYPE_PING) ? 0xA : 0x8;   /* PONG/CLOSE */
+        uint8_t close_queued = 0;
 
         platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
         if((opcode == 0x8) && ws_out_close_now_ok(&conn->out)) {
@@ -1033,8 +1051,11 @@ static esp_err_t ws_httpd_control_frame(ws_transport_conn_t *conn, httpd_req_t *
             /* В очередь управляющего кадра: начатый дописывается, PONG без
              * ответа допустим, CLOSE уйдёт сразу за начатым (ws_out_ctrl_stage). */
             ws_out_ctrl_stage(&conn->out, opcode, payload, f->len, platform_tick());
+            close_queued = (opcode == 0x8);
         }
         platform_mutex_give(ws_frame_lock);
+        /* После возврата httpd снимет сессию, и отправлять станет некуда. */
+        if(close_queued) ctrl_wait_sent(conn);
     }
     return ESP_OK;
 }

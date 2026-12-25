@@ -2,6 +2,7 @@
  * вместо API_core — эхо: подписчик, который возвращает каждое сообщение тому, кто
  * его прислал. Если здесь теряются данные, виноват транспорт. */
 extern "C" {
+#include "platform.h"
 #include "ws_transport.h"
 }
 #include "net_stub.h"
@@ -17,6 +18,7 @@ extern "C" {
 static const size_t SEND_MAX = 8192;        /* WS_OUT_MAX */
 static const size_t MESSAGE_MAX = 16384;    /* TRANSPORT_MESSAGE_MAX_LEN */
 static const uint32_t DEAD_MS = 20000;      /* WS_OUT_DEAD_MS */
+static const uint32_t CLOSE_WAIT_MS = 100;  /* WS_CLOSE_WAIT_MS */
 static const int CLIENTS_MAX = CONFIG_WS_TRANSPORT_MAX_CONNS;
 static const size_t CONTROL_MAX = 125;      /* WS_CONTROL_PAYLOAD_MAX_LEN */
 static const int QUEUE_MAX = 16;            /* WS_RECV_QUEUE_MAX */
@@ -376,6 +378,37 @@ TEST(WsTransport, CloseIsAnsweredAndReported)
     wire_is(c, frame(0x8, normal));
     CHECK_FALSE(net_open(c));
     LONGS_EQUAL(1, echo.closed);
+}
+
+/* httpd снимает сессию сразу после обработчика CLOSE, поэтому начатый кадр и ответ
+ * должны уйти до его возврата. */
+TEST(WsTransport, CloseIsAnsweredAfterStartedFrame)
+{
+    net_client_t *c = connect();
+    const std::string normal("\x03\xe8", 2);
+
+    net_window(c, 3);
+    say(c, "hello");
+    ticks(2);
+    net_window(c, NET_WINDOW_UNLIMITED);
+    say(c, normal, HTTPD_WS_TYPE_CLOSE);
+
+    wire_is(c, text("hello") + frame(0x8, normal));
+    CHECK_FALSE(net_open(c));
+}
+
+TEST(WsTransport, CloseDoesNotWaitForClientThatDoesNotRead)
+{
+    net_client_t *c = connect();
+
+    net_window(c, 3);
+    say(c, "hello");
+    ticks(2);
+    uint32_t before = platform_tick();
+    say(c, "", HTTPD_WS_TYPE_CLOSE);
+
+    CHECK_FALSE(net_open(c));
+    CHECK_TRUE(platform_tick() - before <= CLOSE_WAIT_MS + 1);
 }
 
 /* ── Медленный и пропавший клиент ───────────────────────────────────────── */
