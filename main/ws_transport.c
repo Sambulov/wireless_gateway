@@ -1060,9 +1060,11 @@ static esp_err_t ws_httpd_handler(httpd_req_t *req) {
 
     if(f.type == HTTPD_WS_TYPE_CONTINUE) {
         if(conn->msg == NULL) {
-            /* Продолжение без начала: склеивать не с чем. */
-            ESP_LOGW(TAG, "Продолжение без начала сообщения, отброшено fd=%d", fd);
-            return ESP_OK;
+            /* Продолжение без начала: склеивать не с чем. Тело осталось в сокете, и
+             * httpd разобрал бы его как следующий кадр — ошибка велит ему закрыть
+             * сессию сразу, не читая дальше. */
+            ESP_LOGW(TAG, "Продолжение без начала сообщения, закрываю fd=%d", fd);
+            return ESP_FAIL;
         }
         uint8_t *dst = msg_reserve(conn, f.len);
         if(dst == NULL) {

@@ -276,6 +276,23 @@ TEST(WsTransport, NewMessageReplacesUnfinishedOne)
     wire_is(c, text("new"));
 }
 
+/* Тело такого кадра на проводе само выглядит кадром: останься оно в сокете, транспорт принял бы
+ * его за сообщение. */
+TEST(WsTransport, ContinuationWithoutStartClosesClient)
+{
+    net_client_t *c = connect();
+    std::string hidden("\x81\x84\0\0\0\0evil", 10);
+    for (size_t i = 0; i < hidden.size(); i++)
+        hidden[i] ^= (char)net_mask[i % 4];
+
+    say(c, hidden, HTTPD_WS_TYPE_CONTINUE, true);
+    ticks(2);
+
+    LONGS_EQUAL(0, echo.got.size());
+    CHECK_FALSE(net_open(c));
+    LONGS_EQUAL(1, echo.closed);
+}
+
 /* ── Управляющие кадры ──────────────────────────────────────────────────── */
 
 TEST(WsTransport, PingBetweenFragmentsIsAnsweredByTransport)

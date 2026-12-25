@@ -32,6 +32,8 @@ net_client_t *net_connect_from(web_server_t *srv, uint32_t ip, uint16_t port);
 /* Прислать один кадр WebSocket: байты встают в поток сокета, httpd разбирает его,
  * пока в нём что-то есть. Непрочитанное тело станет началом следующего кадра. */
 void net_frame(net_client_t *c, httpd_ws_type_t type, const void *data, size_t len, int final);
+/* Маска, которой клиент закрывает тело каждого кадра. */
+extern const uint8_t net_mask[4];
 /* Обрыв: httpd узнал, что сокета больше нет. */
 void net_drop(net_client_t *c);
 /* Первая половина обрыва: сокет закрыт и номер свободен, а free_ctx ещё не зван.

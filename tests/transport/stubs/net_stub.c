@@ -253,9 +253,10 @@ static int rx_get(net_client_t *c, void *out, size_t len)
     return 1;
 }
 
+const uint8_t net_mask[4] = { 0x12, 0x34, 0x56, 0x78 };
+
 void net_frame(net_client_t *c, httpd_ws_type_t type, const void *data, size_t len, int final)
 {
-    static const uint8_t mask[4] = { 0x12, 0x34, 0x56, 0x78 };
     uint8_t hdr[4] = { (uint8_t)((final ? 0x80 : 0) | type) };
     size_t hdr_len = 2;
 
@@ -272,8 +273,8 @@ void net_frame(net_client_t *c, httpd_ws_type_t type, const void *data, size_t l
         hdr_len = 4;
     }
     rx_put(c, hdr, hdr_len, NULL);
-    rx_put(c, mask, sizeof(mask), NULL);
-    rx_put(c, data, len, mask);
+    rx_put(c, net_mask, sizeof(net_mask), NULL);
+    rx_put(c, data, len, net_mask);
 
     c->req.method = 0;              /* кадр, а не рукопожатие */
     while (c->open && rx_get(c, &c->rx_first, 1)) {
