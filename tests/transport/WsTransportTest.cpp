@@ -527,6 +527,26 @@ TEST(WsTransport, StartedFrameIsNotWrittenToNewOwnerOfSocket)
     LONGS_EQUAL(1, echo.errors);
 }
 
+/* Порт у нового клиента тот же, отличается только адрес. */
+TEST(WsTransport, NewOwnerOfSocketIsToldApartByAddress)
+{
+    const uint16_t port = 50000;
+    net_client_t *old = net_connect_from(net_server(GW_IFACE_AP), 0xC0A80402, port);
+    opened.push_back(old);
+
+    net_window(old, 3);
+    say(old, "first");
+    ticks(2);
+    net_close_socket(old);
+    net_client_t *fresh = net_connect_from(net_server(GW_IFACE_AP), 0xC0A80403, port);
+    opened.push_back(fresh);
+    LONGS_EQUAL(net_fd(old), net_fd(fresh));
+    ticks(2);
+
+    wire_is(fresh, "");
+    CHECK_TRUE(net_open(fresh));
+}
+
 TEST(WsTransport, ClosedConnectionsReturnTheirSlots)
 {
     echo.reply = false;

@@ -59,6 +59,13 @@ _Static_assert(CONFIG_WS_TRANSPORT_MAX_CONNS <= CONFIG_WEB_SOCKET_MAX_CLIENTS,
                "соединений транспорта больше, чем слотов WS-порта");
 
 
+/* Адрес клиента. httpd слушает PF_INET6, поэтому IPv4 приходит сюда как
+ * ::ffff:a.b.c.d. */
+typedef struct {
+    uint8_t  addr[16];
+    uint16_t port;
+} ws_peer_t;
+
 /* Дескриптор соединения: ядру непрозрачен — это ключ его сессии. */
 typedef struct {
     int fd;
@@ -106,8 +113,7 @@ typedef struct {
     /* Адрес КЛИЕНТА на момент открытия (getpeername): по нему видно, что fd всё
      * ещё наша WS-сессия. Номер fd переиспользуется, и запись/закрытие «по fd» из
      * чужой задачи могли ударить по живому клиенту или по сокету страницы. */
-    uint32_t peer_ip;
-    uint16_t peer_port;
+    ws_peer_t peer;
 } ws_transport_conn_t;
 
 /* Предел отложенного кадра на соединение: кадр потока — до ~2,7 КБ base64,
@@ -260,6 +266,25 @@ static void conn_close_session(ws_transport_conn_t *conn, const char *reason);
 static int conn_write(void *ctx, const uint8_t *data, uint32_t len) {
     ws_transport_conn_t *conn = (ws_transport_conn_t *)ctx;
     return web_server_write(conn->module->server, conn->fd, (const char *)data, len, 0);
+}
+
+/* Адрес клиента сокета. 0 — сокета нет. */
+static uint8_t peer_of(int fd, ws_peer_t *peer) {
+    struct sockaddr_storage ss;
+    socklen_t len = sizeof(ss);
+    memset(&ss, 0, sizeof(ss));
+    memset(peer, 0, sizeof(*peer));
+    if(getpeername(fd, (struct sockaddr *)&ss, &len) != 0) return 0;
+    if(ss.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *a6 = (const struct sockaddr_in6 *)&ss;
+        memcpy(peer->addr, &a6->sin6_addr, sizeof(peer->addr));
+        peer->port = a6->sin6_port;
+    } else {
+        const struct sockaddr_in *a4 = (const struct sockaddr_in *)&ss;
+        memcpy(peer->addr, &a4->sin_addr, sizeof(a4->sin_addr));
+        peer->port = a4->sin_port;
+    }
+    return 1;
 }
 
 static uint32_t notify_event(ws_transport_conn_t *conn, const transport_event_trigger_t *ev) {
@@ -481,11 +506,10 @@ static void ws_cycle_stop(ws_transport_module_t *m) {
  * удалённому адресу: у нового соединения другой исходящий порт клиента. */
 static uint8_t conn_is_ours(const ws_transport_conn_t *conn) {
     if((conn == NULL) || (conn->fd < 0)) return 0;
-    struct sockaddr_in sa;
-    socklen_t len = sizeof(sa);
-    memset(&sa, 0, sizeof(sa));
-    if(getpeername(conn->fd, (struct sockaddr *)&sa, &len) != 0) return 0;
-    return (sa.sin_addr.s_addr == conn->peer_ip) && (sa.sin_port == conn->peer_port);
+    ws_peer_t now;
+    if(!peer_of(conn->fd, &now)) return 0;
+    return (now.port == conn->peer.port) &&
+           (memcmp(now.addr, conn->peer.addr, sizeof(now.addr)) == 0);
 }
 
 /* Закрыть сессию, только если она ещё наша; иначе — пометить соединение мёртвым. */
@@ -1158,15 +1182,7 @@ static ws_transport_conn_t *conn_open(httpd_req_t *req, int fd) {
     conn_list_add(module, conn);
 
     /* Запоминаем адрес КЛИЕНТА: по нему потом видно, что fd всё ещё наш. */
-    {
-        struct sockaddr_in sa;
-        socklen_t len = sizeof(sa);
-        memset(&sa, 0, sizeof(sa));
-        if(getpeername(fd, (struct sockaddr *)&sa, &len) == 0) {
-            conn->peer_ip   = sa.sin_addr.s_addr;
-            conn->peer_port = sa.sin_port;
-        }
-    }
+    peer_of(fd, &conn->peer);
 
     /* TCP_NODELAY ставит сокетный слой на приёме сессии (web_httpd.c,
      * port_session_open): повторять здесь не нужно. */
