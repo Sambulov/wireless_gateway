@@ -27,11 +27,12 @@ struct net_client {
     int fd;
     int open;
     int close_asked;
-    uint32_t ip;
+    uint8_t ip[16];
     uint16_t port;
     int window;
     int chunk;
     int broken;
+    int rate;                       /* 0 — окном управляет тест */
     httpd_req_t req;
     event_t link;
     uint8_t *rx;                    /* поток от клиента и сколько из него прочитано */
@@ -47,6 +48,7 @@ static struct web_server servers[GW_IFACE_LAST + 1];
 static net_client_t *clients[NET_CLIENTS_MAX];
 static size_t client_count;
 static uint16_t next_port = 40000;
+static int close_refused;
 
 /* ── Замки и время (platform.h) ─────────────────────────────────────────── */
 
@@ -123,6 +125,9 @@ static void task_run_once(net_task_t *t)
 
 static void tasks_run_once(void)
 {
+    for (size_t i = 0; i < client_count; i++)
+        if (clients[i]->rate != 0)
+            clients[i]->window = clients[i]->rate;
     for (net_task_t *t = tasks; t < tasks + NET_TASKS_MAX; t++)
         task_run_once(t);
 }
@@ -198,7 +203,17 @@ net_client_t *net_connect(web_server_t *srv)
     return net_connect_from(srv, 0xC0A80402, next_port++);     /* 192.168.4.2 */
 }
 
+/* httpd слушает PF_INET6, и клиент IPv4 виден как ::ffff:a.b.c.d. */
 net_client_t *net_connect_from(web_server_t *srv, uint32_t ip, uint16_t port)
+{
+    const uint8_t mapped[16] = {
+        [10] = 0xff, 0xff,
+        (uint8_t)(ip >> 24), (uint8_t)(ip >> 16), (uint8_t)(ip >> 8), (uint8_t)ip,
+    };
+    return net_connect_from6(srv, mapped, port);
+}
+
+net_client_t *net_connect_from6(web_server_t *srv, const uint8_t ip[16], uint16_t port)
 {
     if (client_count == NET_CLIENTS_MAX)
         abort();
@@ -212,7 +227,7 @@ net_client_t *net_connect_from(web_server_t *srv, uint32_t ip, uint16_t port)
     while (client_by_fd(c->fd) != NULL)
         c->fd++;
     c->srv = srv;
-    c->ip = ip;
+    memcpy(c->ip, ip, sizeof(c->ip));
     c->port = port;
     c->window = NET_WINDOW_UNLIMITED;
     c->chunk = NET_WINDOW_UNLIMITED;
@@ -298,6 +313,8 @@ void net_link_down(net_client_t *c)
 void net_window(net_client_t *c, int bytes) { c->window = bytes; }
 void net_chunk(net_client_t *c, int bytes) { c->chunk = bytes; }
 void net_break_writes(net_client_t *c) { c->broken = 1; }
+void net_rate(net_client_t *c, int bytes) { c->rate = bytes; }
+void net_refuse_close_requests(void) { close_refused = 1; }
 
 const uint8_t *net_wire(const net_client_t *c, size_t *len)
 {
@@ -320,6 +337,7 @@ void net_reset(void)
         free(clients[i]);
     }
     client_count = 0;
+    close_refused = 0;
     memset(servers, 0, sizeof(servers));
     /* Проваленный тест мог уйти из-под замка. */
     for (net_mutex_t *m = mutexes; m != NULL; m = m->next)
@@ -374,12 +392,9 @@ int net_stub_getpeername(int fd, struct sockaddr *addr, socklen_t *len)
 
     if (c == NULL)
         return -1;
-    /* httpd слушает PF_INET6, и клиент IPv4 виден как ::ffff:a.b.c.d. Не влезло —
-     * lwIP обрезает молча. */
-    uint32_t ip = htonl(c->ip);
-    memset(&sa.sin6_addr.s6_addr[10], 0xff, 2);
-    memcpy(&sa.sin6_addr.s6_addr[12], &ip, sizeof(ip));
+    memcpy(&sa.sin6_addr, c->ip, sizeof(c->ip));
     sa.sin6_port = htons(c->port);
+    /* Не влезло — lwIP обрезает молча. */
     if (*len > sizeof(sa))
         *len = sizeof(sa);
     memcpy(addr, &sa, *len);
@@ -424,7 +439,7 @@ uint8_t web_server_session_close(web_server_t *srv, int fd)
 {
     net_client_t *c = client_by_fd(fd);
 
-    if ((c == NULL) || (c->srv != srv))
+    if ((c == NULL) || (c->srv != srv) || close_refused)
         return 0;
     c->close_asked = 1;
     return 1;

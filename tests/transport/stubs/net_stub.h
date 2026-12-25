@@ -29,6 +29,9 @@ int           net_fd(const net_client_t *c);
 /* То же с заданного адреса (порядок байт узла) и порта клиента. */
 net_client_t *net_connect_from(web_server_t *srv, uint32_t ip, uint16_t port);
 
+/* То же с адреса IPv6. */
+net_client_t *net_connect_from6(web_server_t *srv, const uint8_t ip[16], uint16_t port);
+
 /* Прислать один кадр WebSocket: байты встают в поток сокета, httpd разбирает его,
  * пока в нём что-то есть. Непрочитанное тело станет началом следующего кадра. */
 void net_frame(net_client_t *c, httpd_ws_type_t type, const void *data, size_t len, int final);
@@ -48,6 +51,8 @@ void net_window(net_client_t *c, int bytes);
 /* Сколько байт сокет берёт за одну запись: место в нём освобождается между
  * двумя записями одного такта. */
 void net_chunk(net_client_t *c, int bytes);
+/* Медленный канал: перед каждым проходом задач в сокете освобождается столько байт. */
+void net_rate(net_client_t *c, int bytes);
 /* Запись клиенту возвращает ошибку сокета (клиент прислал RST). */
 void net_break_writes(net_client_t *c);
 
@@ -57,6 +62,9 @@ const uint8_t *net_wire(const net_client_t *c, size_t *len);
 /* Один проход задач транспорта и 2 мс времени. */
 void net_tick(void);
 void net_advance(uint32_t ms);
+
+/* httpd не принимает просьбы закрыть сессию (его очередь работ полна). */
+void net_refuse_close_requests(void);
 
 /* Сколько замков сейчас не в порядке — взято или отдано лишний раз. Между
  * вызовами транспорта должно быть ноль. */

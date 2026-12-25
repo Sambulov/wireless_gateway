@@ -11,6 +11,8 @@
  *   попадают внутрь PONG/CLOSE и наоборот;
  * - начатый управляющий кадр не перезаписывается новым; CLOSE, пришедший в это
  *   время, уходит сразу за ним (RFC 6455 §5.5.1 — отвечать обязательно);
+ * - CLOSE поставлен — новый кадр данных не начинается ни до него, ни после:
+ *   дописывается только начатый (там же: после CLOSE данных нет);
  * - нет прогресса дольше dead_ticks или ошибка записи — клиент пропал.
  */
 #ifndef WS_OUT_H
@@ -39,7 +41,7 @@ typedef int (*ws_out_write_t)(void *ctx, const uint8_t *data, uint32_t len);
 /* Итог записи кадра данных. */
 typedef enum {
     WS_OUT_IDLE = 0,     /* кадра нет */
-    WS_OUT_PENDING,      /* кадр ещё не дописан */
+    WS_OUT_PENDING,      /* кадр ещё не дописан или не начат из-за CLOSE */
     WS_OUT_DONE,         /* кадр ушёл целиком (и снят) */
     WS_OUT_DEAD,         /* клиент не принимает или сокет сломан */
 } ws_out_result_t;
@@ -81,9 +83,6 @@ ws_out_result_t ws_out_flush(ws_out_t *o, ws_out_write_t write, void *ctx,
 uint8_t ws_out_ctrl_stage(ws_out_t *o, uint8_t opcode, const uint8_t *payload,
                           uint32_t len, uint32_t now);
 uint8_t ws_out_ctrl_pending(const ws_out_t *o);
-/* Можно ли писать ответ CLOSE прямо сейчас мимо очереди: управляющего кадра
- * нет и кадр данных не начат. */
-uint8_t ws_out_close_now_ok(const ws_out_t *o);
 void ws_out_ctrl_drop(ws_out_t *o);
 
 /* Дописать управляющий кадр (на границе кадров данных). */

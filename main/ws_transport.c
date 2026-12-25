@@ -985,16 +985,19 @@ static void deliver_message(ws_transport_conn_t *conn) {
     drop_message(conn);
 }
 
-/* Дождаться, пока такт отправит управляющий кадр. Не успел за WS_CLOSE_WAIT_MS —
- * клиент не читает, ответа не будет. */
-static void ctrl_wait_sent(ws_transport_conn_t *conn) {
+/* Отправить поставленный CLOSE: начатый кадр данных дописывает такт, сам CLOSE — кто
+ * первым увидит границу. Не ушёл за WS_CLOSE_WAIT_MS — клиент не читает, ответа не
+ * будет. */
+static void close_send(ws_transport_conn_t *conn) {
     uint32_t start = platform_tick();
     uint32_t limit = platform_ms_to_ticks(WS_CLOSE_WAIT_MS);
-    while((uint32_t)(platform_tick() - start) < limit) {
+    for(;;) {
+        if(ws_conn_ctrl_flush(conn, platform_tick(), limit) == WS_OUT_CTRL_DEAD) return;
         platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
-        uint8_t pending = ws_out_ctrl_pending(&conn->out);
+        /* tx_dead — такт уже получил ошибку сокета, дописывать нечего. */
+        uint8_t wait = ws_out_ctrl_pending(&conn->out) && !conn->tx_dead;
         platform_mutex_give(ws_frame_lock);
-        if(!pending) return;
+        if(!wait || ((uint32_t)(platform_tick() - start) >= limit)) return;
         vTaskDelay(pdMS_TO_TICKS(1));
     }
 }
@@ -1026,36 +1029,19 @@ static esp_err_t ws_httpd_control_frame(ws_transport_conn_t *conn, httpd_req_t *
     if((f->type == HTTPD_WS_TYPE_PING) || (f->type == HTTPD_WS_TYPE_CLOSE)) {
         /* На PING отвечаем PONG, на CLOSE — CLOSE (RFC 6455 §5.5.2, §5.5.1).
          *
-         * Ответ НЕ пишем отсюда: это задача httpd, а кадры данных досылает такт
-         * транспорта, и параллельная запись штатным путём httpd (send-оверрайд,
-         * httpd_ws_send_frame_async) вклинивается между уже записанным заголовком
-         * и телом идущего кадра данных — поток на клиенте рассыпается
-         * («invalid opcode»). Поэтому кадр кладём в дескриптор, а отправит его
-         * ТАКТ транспорта под ws_frame_lock, в очередь с кадрами данных. */
+         * Штатным путём httpd (send-оверрайд, httpd_ws_send_frame_async) отвечать
+         * нельзя: параллельная запись вклинивается между уже записанным заголовком
+         * и телом идущего кадра данных — поток на клиенте рассыпается («invalid
+         * opcode»). Поэтому кадр кладём в дескриптор, а уходит он под ws_frame_lock
+         * в очередь с кадрами данных. */
         uint8_t opcode = (f->type == HTTPD_WS_TYPE_PING) ? 0xA : 0x8;   /* PONG/CLOSE */
-        uint8_t close_queued = 0;
 
         platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
-        if((opcode == 0x8) && ws_out_close_now_ok(&conn->out)) {
-            /* CLOSE: httpd сам помечает сессию закрытой (ws_close) и снимет её
-             * сразу после этого обработчика — ответ из такта не успевал бы.
-             * Пишем здесь: под замком кадра такт не пишет, а кадр данных не
-             * начат — вклиниться не во что. Не ушёл целиком — не беда, сессия
-             * всё равно закрывается. */
-            uint8_t frame[2 + WS_OUT_CTRL_PAYLOAD_MAX];
-            int hlen = ws_out_header(frame, f->len, opcode);
-            if(f->len) memcpy(frame + hlen, payload, f->len);
-            web_server_write(conn->module->server, fd, (const char *)frame,
-                             (size_t)hlen + f->len, 0);
-        } else {
-            /* В очередь управляющего кадра: начатый дописывается, PONG без
-             * ответа допустим, CLOSE уйдёт сразу за начатым (ws_out_ctrl_stage). */
-            ws_out_ctrl_stage(&conn->out, opcode, payload, f->len, platform_tick());
-            close_queued = (opcode == 0x8);
-        }
+        ws_out_ctrl_stage(&conn->out, opcode, payload, f->len, platform_tick());
         platform_mutex_give(ws_frame_lock);
-        /* После возврата httpd снимет сессию, и отправлять станет некуда. */
-        if(close_queued) ctrl_wait_sent(conn);
+        /* PONG отправит такт. CLOSE ждать такта не может: httpd снимет сессию сразу
+         * после этого обработчика. */
+        if(opcode == 0x8) close_send(conn);
     }
     return ESP_OK;
 }

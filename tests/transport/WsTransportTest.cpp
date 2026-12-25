@@ -397,6 +397,78 @@ TEST(WsTransport, CloseIsAnsweredAfterStartedFrame)
     CHECK_FALSE(net_open(c));
 }
 
+/* Клиент читает, но медленно: кадр дописывается десятки миллисекунд. */
+TEST(WsTransport, CloseWaitsForSlowlyReadFrame)
+{
+    net_client_t *c = connect();
+    const std::string body(SEND_MAX, 'x');
+
+    net_rate(c, 160);
+    say(c, body);
+    ticks(2);
+    say(c, "", HTTPD_WS_TYPE_CLOSE);
+
+    wire_is(c, text(body) + frame(0x8, ""));
+}
+
+/* После CLOSE данных быть не должно (RFC 6455 §5.5.1), и ждёт он только начатый
+ * кадр, а не всю очередь. */
+TEST(WsTransport, CloseGoesAheadOfQueuedFrames)
+{
+    net_client_t *c = connect();
+    const std::string body(2700, 'x');
+
+    net_rate(c, 160);
+    for (int i = 0; i < 8; i++)
+        say(c, body);
+    ticks(2);
+    say(c, "", HTTPD_WS_TYPE_CLOSE);
+
+    wire_is(c, text(body) + frame(0x8, ""));
+}
+
+TEST(WsTransport, NoDataAfterCloseThatWaitedForPong)
+{
+    net_client_t *c = connect();
+
+    net_window(c, 1);
+    say(c, "p", HTTPD_WS_TYPE_PING);
+    say(c, "hello");
+    ticks(2);
+    net_window(c, NET_WINDOW_UNLIMITED);
+    say(c, "", HTTPD_WS_TYPE_CLOSE);
+
+    wire_is(c, frame(0xA, "p") + frame(0x8, ""));
+}
+
+TEST(WsTransport, CloseWaitsForRoomInSocket)
+{
+    net_client_t *c = connect();
+
+    net_window(c, 0);
+    say(c, "hello");
+    ticks(2);
+    net_rate(c, 100);
+    say(c, "", HTTPD_WS_TYPE_CLOSE);
+
+    wire_is(c, frame(0x8, ""));
+}
+
+TEST(WsTransport, CloseDoesNotWaitForBrokenSocket)
+{
+    net_client_t *c = connect();
+
+    net_window(c, 3);
+    say(c, "hello");
+    ticks(2);
+    net_break_writes(c);
+    uint32_t before = platform_tick();
+    say(c, "", HTTPD_WS_TYPE_CLOSE);
+
+    CHECK_FALSE(net_open(c));
+    CHECK_TRUE(platform_tick() - before < CLOSE_WAIT_MS / 10);
+}
+
 TEST(WsTransport, CloseDoesNotWaitForClientThatDoesNotRead)
 {
     net_client_t *c = connect();
@@ -578,6 +650,25 @@ TEST(WsTransport, NewOwnerOfSocketIsToldApartByAddress)
 
     wire_is(fresh, "");
     CHECK_TRUE(net_open(fresh));
+}
+
+TEST(WsTransport, NewOwnerOfSocketIsToldApartByWholeIpv6Address)
+{
+    const uint16_t port = 50000;
+    const uint8_t old_ip[16] = { 0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+    const uint8_t fresh_ip[16] = { 0xfd, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+    net_client_t *old = net_connect_from6(net_server(GW_IFACE_AP), old_ip, port);
+    opened.push_back(old);
+
+    net_window(old, 3);
+    say(old, "first");
+    ticks(2);
+    net_close_socket(old);
+    net_client_t *fresh = net_connect_from6(net_server(GW_IFACE_AP), fresh_ip, port);
+    opened.push_back(fresh);
+    ticks(2);
+
+    wire_is(fresh, "");
 }
 
 TEST(WsTransport, ClosedConnectionsReturnTheirSlots)
