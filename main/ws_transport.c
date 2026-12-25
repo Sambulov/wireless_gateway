@@ -109,6 +109,7 @@ typedef struct {
     uint32_t tx_given;       /* сколько уже отдано (2,3) */
     uint8_t *tx_buf;         /* наш буфер под выдачу: запас + данные */
     uint8_t  tx_dead;        /* клиент не принимает: отправку прекратили */
+    uint8_t  close_wanted;   /* httpd ещё не принял просьбу закрыть сессию */
     uint16_t out_dropped;    /* сколько кадров отброшено за время занятости */
     /* Адрес КЛИЕНТА на момент открытия (getpeername): по нему видно, что fd всё
      * ещё наша WS-сессия. Номер fd переиспользуется, и запись/закрытие «по fd» из
@@ -403,7 +404,7 @@ static void link_event_handler(void *event_trigger, void *sender, void *context)
     ws_transport_conn_t *conn = (ws_transport_conn_t *)context;
     LOGI(TAG, "Link down, triggering close for fd=%d", conn->fd);
     /* Дескриптор мог быть переиспользован: закрываем только если fd всё ещё наш,
-     * иначе просто прекращаем отправку (см. conn_close_session). */
+     * иначе просто прекращаем отправку (см. ws_close_pump). */
     conn_close_session(conn, "линк клиента пропал");
 }
 
@@ -419,6 +420,7 @@ static void link_event_handler(void *event_trigger, void *sender, void *context)
  * сообщения идёт в этой задаче, а не в задаче веб-сервера (там оставалось 360
  * байт из 4096 — замерено на приборе). */
 static void ws_out_pump(ws_transport_module_t *m);
+static void ws_close_pump(ws_transport_module_t *m);
 static void tx_offer(ws_transport_conn_t *conn);
 
 static void ws_httpd_poll(const void *self) {
@@ -427,6 +429,7 @@ static void ws_httpd_poll(const void *self) {
 
     /* Сначала досылка: она не должна ждать разбора принятого. */
     ws_out_pump(m);
+    ws_close_pump(m);
 
     /* За такт разбираем ОГРАНИЧЕННОЕ число сообщений. Доставка уходит в ядро (там
      * свой мьютекс и работа с вызовами), и если она займёт все сообщения сразу,
@@ -515,7 +518,7 @@ static uint8_t conn_is_ours(const ws_transport_conn_t *conn) {
            (memcmp(now.addr, conn->peer.addr, sizeof(now.addr)) == 0);
 }
 
-/* Закрыть сессию, только если она ещё наша; иначе — пометить соединение мёртвым. */
+/* Прекратить отправку и закрыть сессию; просит об этом httpd такт (ws_close_pump). */
 static void conn_close_session(ws_transport_conn_t *conn, const char *reason) {
     platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
     if(conn->tx_dead) {
@@ -523,13 +526,24 @@ static void conn_close_session(ws_transport_conn_t *conn, const char *reason) {
         return;
     }
     conn->tx_dead = 1;
+    conn->close_wanted = 1;
     platform_mutex_give(ws_frame_lock);
+    ESP_LOGW(TAG, "Закрываю fd=%d: %s", conn->fd, reason);
+}
 
-    if(conn_is_ours(conn)) {
-        ESP_LOGW(TAG, "Закрываю fd=%d: %s", conn->fd, reason);
-        web_server_session_close(conn->module->server, conn->fd);
-    } else {
-        ESP_LOGW(TAG, "fd=%d уже не наш (%s), только прекращаю отправку", conn->fd, reason);
+/* Просьбы к httpd закрыть сессию. При полной очереди работ он отказывает, тогда просьба
+ * повторяется на следующем такте. fd уже не наш — закрывать нечего. */
+static void ws_close_pump(ws_transport_module_t *m) {
+    ws_transport_conn_t *list[WS_CONN_MAX];
+    int n = conn_list_snapshot(m, list);
+
+    for(int i = 0; i < n; i++) {
+        ws_transport_conn_t *conn = list[i];
+        if(!conn->close_wanted) continue;
+        if(conn_is_ours(conn) && !web_server_session_close(m->server, conn->fd)) continue;
+        platform_mutex_take(ws_frame_lock, PLATFORM_WAIT_FOREVER);
+        conn->close_wanted = 0;
+        platform_mutex_give(ws_frame_lock);
     }
 }
 
@@ -931,13 +945,14 @@ static void drop_message(ws_transport_conn_t *conn) {
 
 /* Собранное сообщение — в очередь, а не сразу подписчику: разбор идёт в задаче
  * приложения, и ядро фрагментов не видит. Копия нужна, потому что буфер
- * соединения переиспользуется следующим кадром. */
-static void deliver_message(ws_transport_conn_t *conn) {
+ * соединения переиспользуется следующим кадром. ESP_FAIL — сообщение не принято,
+ * сессию закрыть. */
+static esp_err_t deliver_message(ws_transport_conn_t *conn) {
     uint32_t msg_len = ws_msg_len(conn->msg);
     if(msg_len == 0) {
         /* Пустое сообщение ядру не нужно. */
         drop_message(conn);
-        return;
+        return ESP_OK;
     }
 
     ws_transport_module_t *m = conn->module;
@@ -955,8 +970,7 @@ static void deliver_message(ws_transport_conn_t *conn) {
         ESP_LOGW(TAG, "Очередь приёма заполнена (%lu Б в ней), закрываю fd=%d",
                  (unsigned long)m->recv_bytes, conn->fd);
         drop_message(conn);
-        web_server_session_close(m->server, conn->fd);
-        return;
+        return ESP_FAIL;
     }
 
     ws_transport_recv_t *rec = malloc(sizeof(*rec) + msg_len + 1);
@@ -967,8 +981,7 @@ static void deliver_message(ws_transport_conn_t *conn) {
         conn->recv_queued--;                      /* резерв не понадобился */
         platform_mutex_give(ws_event_lock);
         drop_message(conn);
-        web_server_session_close(m->server, conn->fd);
-        return;
+        return ESP_FAIL;
     }
     rec->next = NULL;
     rec->conn = conn;
@@ -985,6 +998,7 @@ static void deliver_message(ws_transport_conn_t *conn) {
     platform_mutex_give(m->recv_lock);
 
     drop_message(conn);
+    return ESP_OK;
 }
 
 /* Отправить поставленный CLOSE: начатый кадр данных дописывает такт, сам CLOSE — кто
@@ -1115,8 +1129,7 @@ static esp_err_t ws_httpd_handler(httpd_req_t *req) {
             }
         }
         ws_msg_commit(conn->msg, f.len);
-        if(f.final) deliver_message(conn);
-        return ESP_OK;
+        return f.final ? deliver_message(conn) : ESP_OK;
     }
 
     /* Начало нового сообщения (TEXT/BINARY). Незавершённое предыдущее
@@ -1141,8 +1154,7 @@ static esp_err_t ws_httpd_handler(httpd_req_t *req) {
         }
     }
     ws_msg_commit(conn->msg, f.len);
-    if(f.final) deliver_message(conn);
-    return ESP_OK;
+    return f.final ? deliver_message(conn) : ESP_OK;
 }
 
 /* --- Соединение ----------------------------------------------------------- */

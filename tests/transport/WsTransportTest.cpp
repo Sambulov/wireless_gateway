@@ -614,6 +614,39 @@ TEST(WsTransport, PingDuringPeerCheckDoesNotLookLikeDeadClient)
     wire_is(c, frame(0xA, "p"));
 }
 
+TEST(WsTransport, CloseRequestIsRepeatedUntilHttpdTakesIt)
+{
+    net_client_t *c = connect();
+
+    net_refuse_close_requests(1);
+    net_break_writes(c);
+    say(c, "hello");
+    ticks(3);
+    CHECK_TRUE(net_open(c));
+
+    net_refuse_close_requests(0);
+    ticks(1);
+    CHECK_FALSE(net_open(c));
+    LONGS_EQUAL(1, echo.closed);
+}
+
+/* Отказ застал закрытие, а сокет тем временем достался другому клиенту. */
+TEST(WsTransport, RepeatedCloseRequestSparesNewOwnerOfSocket)
+{
+    net_client_t *old = connect();
+
+    net_refuse_close_requests(1);
+    net_link_down(old);
+    ticks(1);
+    net_close_socket(old);
+    net_client_t *fresh = connect();
+    LONGS_EQUAL(net_fd(old), net_fd(fresh));
+    net_refuse_close_requests(0);
+    ticks(2);
+
+    CHECK_TRUE(net_open(fresh));
+}
+
 TEST(WsTransport, WriteErrorClosesSession)
 {
     net_client_t *c = connect();
@@ -631,6 +664,7 @@ TEST(WsTransport, LostLinkClosesSession)
     net_client_t *c = connect();
 
     net_link_down(c);
+    ticks(1);
 
     CHECK_FALSE(net_open(c));
     LONGS_EQUAL(1, echo.closed);
@@ -820,6 +854,67 @@ TEST(WsTransport, UnreadBodyClosesClientEvenIfHttpdRefusesRequest)
     CHECK_FALSE(net_open(one_frame));
     CHECK_FALSE(net_open(fragments));
     CHECK_FALSE(net_open(control));
+}
+
+TEST(WsTransport, NoMemoryForFrameClosesClient)
+{
+    net_client_t *c = connect();
+
+    net_refuse_close_requests(1);
+    net_fail_alloc(1);
+    say(c, hidden_pongs(1));
+    ticks(2);
+
+    CHECK_FALSE(net_open(c));
+    LONGS_EQUAL(0, echo.got.size());
+    LONGS_EQUAL(1, echo.closed);
+}
+
+/* Потерять сообщение молча нельзя: клиент ждёт ответа. */
+TEST(WsTransport, NoMemoryForQueuedMessageClosesClient)
+{
+    net_client_t *c = connect();
+
+    net_refuse_close_requests(1);
+    net_fail_alloc(2);                  /* первое — сам кадр */
+    say(c, "hello");
+    ticks(2);
+
+    CHECK_FALSE(net_open(c));
+    LONGS_EQUAL(0, echo.got.size());
+    LONGS_EQUAL(1, echo.closed);
+}
+
+/* Слотов в пуле вдвое больше, чем соединений у одного экземпляра. */
+TEST(WsTransport, NoMemoryForQueuedMessageReturnsSlot)
+{
+    for (int i = 0; i < 2 * CLIENTS_MAX + 1; i++) {
+        net_client_t *c = connect();
+        CHECK_TRUE(net_open(c));
+        net_fail_alloc(2);
+        say(c, "m");
+        CHECK_FALSE(net_open(c));
+    }
+}
+
+TEST(WsTransport, FullReceiveQueueClosesClientEvenIfHttpdRefusesRequest)
+{
+    echo.reply = false;
+    net_client_t *c = connect();
+    net_client_t *fragments = connect();
+
+    net_refuse_close_requests(1);
+    for (int i = 0; i < QUEUE_MAX; i++) {
+        say(c, "m");
+        say(fragments, "m");
+    }
+    say(c, "one too many");
+    say(fragments, "one too ", HTTPD_WS_TYPE_TEXT, false);
+    say(fragments, "many", HTTPD_WS_TYPE_CONTINUE, true);
+
+    CHECK_FALSE(net_open(c));
+    CHECK_FALSE(net_open(fragments));
+    ticks(4);                           /* разобрать обе очереди */
 }
 
 TEST(WsTransport, FullReceiveQueueClosesClient)
