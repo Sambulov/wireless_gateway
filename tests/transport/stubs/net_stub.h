@@ -26,10 +26,17 @@ net_client_t *net_connect(web_server_t *srv);
 int           net_open(const net_client_t *c);
 int           net_fd(const net_client_t *c);
 
-/* Прислать один кадр WebSocket. */
+/* То же с заданного адреса (порядок байт узла) и порта клиента. */
+net_client_t *net_connect_from(web_server_t *srv, uint32_t ip, uint16_t port);
+
+/* Прислать один кадр WebSocket: байты встают в поток сокета, httpd разбирает его,
+ * пока в нём что-то есть. Непрочитанное тело станет началом следующего кадра. */
 void net_frame(net_client_t *c, httpd_ws_type_t type, const void *data, size_t len, int final);
 /* Обрыв: httpd узнал, что сокета больше нет. */
 void net_drop(net_client_t *c);
+/* Первая половина обрыва: сокет закрыт и номер свободен, а free_ctx ещё не зван.
+ * Вторая — net_drop. */
+void net_close_socket(net_client_t *c);
 /* Пропал линк: сообщает учёт соединений (net_link). */
 void net_link_down(net_client_t *c);
 
@@ -39,6 +46,8 @@ void net_window(net_client_t *c, int bytes);
 /* Сколько байт сокет берёт за одну запись: место в нём освобождается между
  * двумя записями одного такта. */
 void net_chunk(net_client_t *c, int bytes);
+/* Запись клиенту возвращает ошибку сокета (клиент прислал RST). */
+void net_break_writes(net_client_t *c);
 
 /* Всё, что транспорт записал клиенту. */
 const uint8_t *net_wire(const net_client_t *c, size_t *len);
@@ -47,7 +56,8 @@ const uint8_t *net_wire(const net_client_t *c, size_t *len);
 void net_tick(void);
 void net_advance(uint32_t ms);
 
-/* Сколько замков сейчас взято: между вызовами транспорта должно быть ноль. */
+/* Сколько замков сейчас не в порядке — взято или отдано лишний раз. Между
+ * вызовами транспорта должно быть ноль. */
 int  net_locks_held(void);
 
 /* Забыть клиентов и серверы. Транспорты к этому моменту уже погашены. */

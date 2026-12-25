@@ -27,12 +27,18 @@ struct net_client {
     int fd;
     int open;
     int close_asked;
+    uint32_t ip;
     uint16_t port;
     int window;
     int chunk;
+    int broken;
     httpd_req_t req;
     event_t link;
-    const httpd_ws_frame_t *rx;     /* кадр, который сейчас читает обработчик */
+    uint8_t *rx;                    /* поток от клиента и сколько из него прочитано */
+    size_t rx_len;
+    size_t rx_off;
+    uint8_t rx_first;               /* первый байт кадра: его читает сам httpd */
+    uint8_t rx_mask[4];
     uint8_t *wire;
     size_t wire_len;
 };
@@ -44,14 +50,14 @@ static uint16_t next_port = 40000;
 
 /* ── Замки и время (platform.h) ─────────────────────────────────────────── */
 
-/* Транспорт создаёт замки один раз на весь процесс и не удаляет, поэтому они
- * остаются в списке до конца прогона. */
+/* Удалять замки платформа не умеет, поэтому они остаются в списке до конца
+ * прогона. */
 typedef struct net_mutex {
     struct net_mutex *next;
+    int depth;                      /* рекурсивный, как на приборе */
 } net_mutex_t;
 
 static net_mutex_t *mutexes;
-static int locks_held;
 static uint32_t now_ms;
 
 platform_mutex_t platform_mutex_create(void)
@@ -67,22 +73,28 @@ platform_mutex_t platform_mutex_create(void)
 
 int platform_mutex_take(platform_mutex_t m, uint32_t timeout_ms)
 {
-    (void)m;
     (void)timeout_ms;
-    locks_held++;
+    ((net_mutex_t *)m)->depth++;
     return 1;
 }
 
 void platform_mutex_give(platform_mutex_t m)
 {
-    (void)m;
-    locks_held--;
+    ((net_mutex_t *)m)->depth--;
 }
 
 uint32_t platform_tick(void) { return now_ms; }
 uint32_t platform_ms_to_ticks(uint32_t ms) { return ms; }
 
-int  net_locks_held(void) { return locks_held; }
+int net_locks_held(void)
+{
+    int n = 0;
+
+    for (net_mutex_t *m = mutexes; m != NULL; m = m->next)
+        n += (m->depth != 0);
+    return n;
+}
+
 void net_advance(uint32_t ms) { now_ms += ms; }
 
 /* ── Задачи (FreeRTOS) ──────────────────────────────────────────────────── */
@@ -183,6 +195,11 @@ web_server_t *net_server(uint32_t iface)
 
 net_client_t *net_connect(web_server_t *srv)
 {
+    return net_connect_from(srv, 0xC0A80402, next_port++);     /* 192.168.4.2 */
+}
+
+net_client_t *net_connect_from(web_server_t *srv, uint32_t ip, uint16_t port)
+{
     if (client_count == NET_CLIENTS_MAX)
         abort();
 
@@ -195,7 +212,8 @@ net_client_t *net_connect(web_server_t *srv)
     while (client_by_fd(c->fd) != NULL)
         c->fd++;
     c->srv = srv;
-    c->port = next_port++;
+    c->ip = ip;
+    c->port = port;
     c->window = NET_WINDOW_UNLIMITED;
     c->chunk = NET_WINDOW_UNLIMITED;
     c->open = 1;
@@ -213,31 +231,62 @@ net_client_t *net_connect(web_server_t *srv)
 int net_open(const net_client_t *c) { return c->open; }
 int net_fd(const net_client_t *c) { return c->fd; }
 
+static void rx_put(net_client_t *c, const uint8_t *data, size_t len, const uint8_t *mask)
+{
+    uint8_t *rx = realloc(c->rx, c->rx_len + len);
+
+    if (rx == NULL)
+        abort();
+    for (size_t i = 0; i < len; i++)
+        rx[c->rx_len + i] = data[i] ^ ((mask != NULL) ? mask[i % 4] : 0);
+    c->rx = rx;
+    c->rx_len += len;
+}
+
+/* Не хватило байт — сокет молчит; httpd дождался бы таймаута и вернул ошибку. */
+static int rx_get(net_client_t *c, void *out, size_t len)
+{
+    if (c->rx_len - c->rx_off < len)
+        return 0;
+    memcpy(out, c->rx + c->rx_off, len);
+    c->rx_off += len;
+    return 1;
+}
+
 void net_frame(net_client_t *c, httpd_ws_type_t type, const void *data, size_t len, int final)
 {
-    httpd_ws_frame_t f = {
-        .final = final != 0,
-        .type = type,
-        .payload = (uint8_t *)data,
-        .len = len,
-    };
+    static const uint8_t mask[4] = { 0x12, 0x34, 0x56, 0x78 };
+    uint8_t hdr[4] = { (uint8_t)((final ? 0x80 : 0) | type) };
+    size_t hdr_len = 2;
 
     if (!c->open)
         return;
+    if (len > UINT16_MAX)
+        abort();                    /* 64-битная длина тестам не нужна */
+    if (len < 126) {
+        hdr[1] = (uint8_t)(0x80 | len);
+    } else {
+        hdr[1] = 0x80 | 126;
+        hdr[2] = (uint8_t)(len >> 8);
+        hdr[3] = (uint8_t)len;
+        hdr_len = 4;
+    }
+    rx_put(c, hdr, hdr_len, NULL);
+    rx_put(c, mask, sizeof(mask), NULL);
+    rx_put(c, data, len, mask);
+
     c->req.method = 0;              /* кадр, а не рукопожатие */
-    c->rx = &f;
-    esp_err_t err = c->srv->cb.handler(&c->req);
-    c->rx = NULL;
-    if ((err != ESP_OK) || (type == HTTPD_WS_TYPE_CLOSE))
-        c->close_asked = 1;
-    sessions_close_asked();
+    while (c->open && rx_get(c, &c->rx_first, 1)) {
+        esp_err_t err = c->srv->cb.handler(&c->req);
+
+        if ((err != ESP_OK) || ((c->rx_first & 0x0f) == HTTPD_WS_TYPE_CLOSE))
+            c->close_asked = 1;
+        sessions_close_asked();
+    }
 }
 
-void net_drop(net_client_t *c)
-{
-    if (c->open)
-        session_end(c);
-}
+void net_close_socket(net_client_t *c) { c->open = 0; }
+void net_drop(net_client_t *c) { session_end(c); }
 
 void net_link_down(net_client_t *c)
 {
@@ -247,6 +296,7 @@ void net_link_down(net_client_t *c)
 
 void net_window(net_client_t *c, int bytes) { c->window = bytes; }
 void net_chunk(net_client_t *c, int bytes) { c->chunk = bytes; }
+void net_break_writes(net_client_t *c) { c->broken = 1; }
 
 const uint8_t *net_wire(const net_client_t *c, size_t *len)
 {
@@ -265,10 +315,14 @@ void net_reset(void)
 {
     for (size_t i = 0; i < client_count; i++) {
         free(clients[i]->wire);
+        free(clients[i]->rx);
         free(clients[i]);
     }
     client_count = 0;
     memset(servers, 0, sizeof(servers));
+    /* Проваленный тест мог уйти из-под замка. */
+    for (net_mutex_t *m = mutexes; m != NULL; m = m->next)
+        m->depth = 0;
 }
 
 /* ── То, что зовёт транспорт ────────────────────────────────────────────── */
@@ -278,34 +332,56 @@ int httpd_req_to_sockfd(httpd_req_t *req)
     return ((net_client_t *)req->aux)->fd;
 }
 
+/* Как в httpd_ws.c: len == 0 — читать заголовок из сокета, иначе он уже прочитан. */
 esp_err_t httpd_ws_recv_frame(httpd_req_t *req, httpd_ws_frame_t *frame, size_t max_len)
 {
-    const httpd_ws_frame_t *rx = ((net_client_t *)req->aux)->rx;
+    net_client_t *c = req->aux;
 
-    if (rx == NULL)
-        return ESP_FAIL;
-    if (max_len == 0) {
-        frame->final = rx->final;
-        frame->type = rx->type;
-        frame->len = rx->len;
-        return ESP_OK;
+    if (frame->len == 0) {
+        uint8_t second;
+        uint8_t ext[2];
+
+        frame->final = (c->rx_first & 0x80) != 0;
+        frame->type = (httpd_ws_type_t)(c->rx_first & 0x0f);
+        if (!rx_get(c, &second, 1))
+            return ESP_FAIL;
+        frame->len = second & 0x7f;
+        if (frame->len == 127)
+            return ESP_FAIL;
+        if (frame->len == 126) {
+            if (!rx_get(c, ext, sizeof(ext)))
+                return ESP_FAIL;
+            frame->len = ((size_t)ext[0] << 8) | ext[1];
+        }
+        if (!(second & 0x80) || !rx_get(c, c->rx_mask, sizeof(c->rx_mask)))
+            return ESP_FAIL;
     }
-    if (max_len < rx->len)
+    if ((max_len == 0) || (frame->len == 0))
+        return ESP_OK;
+    if ((frame->len > max_len) || (frame->payload == NULL) ||
+        !rx_get(c, frame->payload, frame->len))
         return ESP_FAIL;
-    memcpy(frame->payload, rx->payload, rx->len);
+    for (size_t i = 0; i < frame->len; i++)
+        frame->payload[i] ^= c->rx_mask[i % 4];
     return ESP_OK;
 }
 
 int net_stub_getpeername(int fd, struct sockaddr *addr, socklen_t *len)
 {
     const net_client_t *c = client_by_fd(fd);
-    struct sockaddr_in *sa = (struct sockaddr_in *)addr;
+    struct sockaddr_in6 sa = { .sin6_family = AF_INET6 };
 
-    if ((c == NULL) || (*len < sizeof(*sa)))
+    if (c == NULL)
         return -1;
-    sa->sin_family = AF_INET;
-    sa->sin_addr.s_addr = htonl(0xC0A80402);    /* 192.168.4.2 */
-    sa->sin_port = htons(c->port);
+    /* httpd слушает PF_INET6, и клиент IPv4 виден как ::ffff:a.b.c.d. Не влезло —
+     * lwIP обрезает молча. */
+    uint32_t ip = htonl(c->ip);
+    memset(&sa.sin6_addr.s6_addr[10], 0xff, 2);
+    memcpy(&sa.sin6_addr.s6_addr[12], &ip, sizeof(ip));
+    sa.sin6_port = htons(c->port);
+    if (*len > sizeof(sa))
+        *len = sizeof(sa);
+    memcpy(addr, &sa, *len);
     return 0;
 }
 
@@ -358,7 +434,7 @@ int web_server_write(web_server_t *srv, int fd, const char *buf, size_t len, uin
     net_client_t *c = client_by_fd(fd);
 
     (void)stall_ms;
-    if ((c == NULL) || (c->srv != srv))
+    if ((c == NULL) || (c->srv != srv) || c->broken)
         return -1;
     if ((c->chunk != NET_WINDOW_UNLIMITED) && (len > (size_t)c->chunk))
         len = (size_t)c->chunk;
