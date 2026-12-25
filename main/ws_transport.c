@@ -462,7 +462,8 @@ static void ws_httpd_poll(const void *self) {
         ev.data.length = rec->len;
         ev.data.left   = 0;                   /* сообщение отдано целиком */
         platform_mutex_take(ws_event_lock, PLATFORM_WAIT_FOREVER);
-        notify_event(conn, &ev);
+        /* detached — CLOSED уже был, подписчик соединение забыл. */
+        if(!conn->detached) notify_event(conn, &ev);
 
         /* Дескриптор ждал этого сообщения: теперь его можно освободить. */
         if(conn->recv_queued) conn->recv_queued--;

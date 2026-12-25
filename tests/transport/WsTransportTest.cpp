@@ -786,6 +786,20 @@ TEST(WsTransport, UnfinishedMessageIsNotDeliveredAfterDrop)
     LONGS_EQUAL(1, echo.closed);
 }
 
+/* По CLOSED подписчик освобождает своё (transport.h), событий после него нет. */
+TEST(WsTransport, NothingIsDeliveredAfterClosed)
+{
+    net_client_t *c = connect();
+
+    say(c, "one");
+    say(c, "two");
+    net_drop(c);
+    ticks(2);
+
+    LONGS_EQUAL(1, echo.closed);
+    LONGS_EQUAL(0, echo.got.size());
+}
+
 /* Сообщение ещё в очереди, поэтому API_core вправе держать дескриптор. */
 TEST(WsTransport, SendAfterCloseIsRefused)
 {
