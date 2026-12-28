@@ -32,6 +32,7 @@ import random
 import re
 import subprocess
 import sys
+import termios
 import time
 from datetime import datetime
 
@@ -46,6 +47,8 @@ BLOCKS_IN_FLIGHT = 2      # вместе меньше приёмного буф�
 PHASE_S = 10
 REPLY_MARGIN_S = 0.5
 MAX_DEAD_REOPENS = 3
+# termios.error — не OSError: его бросает сброс буфера у пропавшего адаптера.
+PORT_ERRORS = (serial.SerialException, OSError, termios.error)
 KERNEL_RE = re.compile(r"ttyUSB|ttyACM|clear tt|usb \S+: .*(disconnect|reset|error)", re.I)
 
 
@@ -165,7 +168,7 @@ class EchoStress:
             self.ser.reset_input_buffer()
             data = self._send(FRAME_SIZE)
             return self._receive(FRAME_SIZE, FRAME_SIZE) == data
-        except (serial.SerialException, OSError):
+        except PORT_ERRORS:
             return False
 
     def _check(self, want, got):
@@ -192,7 +195,7 @@ class EchoStress:
             time.sleep(0.5)
             try:
                 self.open()
-            except (serial.SerialException, OSError) as exc:
+            except PORT_ERRORS as exc:
                 log(f"порт не открывается: {exc}")
                 continue
             if self.probe():
@@ -251,7 +254,7 @@ class EchoStress:
             while not self.dead and time.monotonic() < until:
                 try:
                     ok = load(until)
-                except (serial.SerialException, OSError) as exc:
+                except PORT_ERRORS as exc:
                     self.port_errors += 1
                     log(f"ОШИБКА ПОРТА: {exc}")
                     ok = False
@@ -288,7 +291,7 @@ def main(argv=None):
                 return 2
         try:
             test.open()
-        except (serial.SerialException, OSError) as exc:
+        except PORT_ERRORS as exc:
             print(f"порт не открывается: {exc}", file=sys.stderr)
             return 2
         if not test.probe():

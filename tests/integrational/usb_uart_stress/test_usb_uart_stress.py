@@ -5,6 +5,7 @@ import json
 import os
 import pty
 import select
+import termios
 import threading
 import time
 import tty
@@ -100,6 +101,28 @@ def test_dead_loop_stops_the_run(loop, test_run):
     test_run.run(60)
     assert counters(test_run) == (1, 0, 1, 0, True)
     assert time.monotonic() - start < 10
+
+
+def test_unplugged_adapter_is_reported(loop, monkeypatch, capsys):
+    # регрессия: termios.error от пропавшего адаптера ронял тест без итога
+    monkeypatch.setattr(stress, "kernel_messages", lambda since: [])
+    real_send = stress.EchoStress._send
+    sent = []
+
+    def unplugged(*args):
+        raise termios.error(5, "Input/output error")
+
+    def send(self, size):
+        sent.append(size)
+        if len(sent) == 5:
+            monkeypatch.setattr(stress.serial.Serial, "reset_input_buffer", unplugged)
+            raise stress.serial.SerialException("device disconnected")
+        return real_send(self, size)
+    monkeypatch.setattr(stress.EchoStress, "_send", send)
+    assert stress.main([loop.port, "-t", "30"]) == 1
+    out = capsys.readouterr().out
+    assert "порт замолкал 1, ошибок порта 1" in out
+    assert "ИТОГ: ЕСТЬ ОШИБКИ" in out
 
 
 def test_main_refuses_busy_port(monkeypatch, capsys):
