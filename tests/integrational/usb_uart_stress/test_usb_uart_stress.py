@@ -1,5 +1,7 @@
 """Проверка самого стресс-теста без адаптера: петля — псевдотерминал, который
 по заказу теряет, портит байты или замолкает до переоткрытия порта."""
+import asyncio
+import json
 import os
 import pty
 import select
@@ -8,6 +10,7 @@ import time
 import tty
 
 import pytest
+from aiohttp import web
 
 import usb_uart_stress as stress
 
@@ -49,7 +52,7 @@ def loop():
 
 @pytest.fixture
 def test_run(loop):
-    t = stress.LoopbackStress(loop.port, 115200, margin=0.1)
+    t = stress.EchoStress(loop.port, 115200, margin=0.1)
     t.open()
     yield t
     t.close()
@@ -120,3 +123,106 @@ def test_kernel_filter():
     assert stress.KERNEL_RE.search("usb 1-2: clear tt 1 (9082) error -71")
     assert stress.KERNEL_RE.search("ch341-uart ttyUSB0: urb stopped: -32")
     assert not stress.KERNEL_RE.search("wlp2s0: associated")
+
+
+# ── RS-485: эхо через плату ──────────────────────────────────────────────────
+
+CONFIG = {"BR": 9600, "WL": 1, "PAR": 2, "SB": 1, "MODE": 0, "IDLE_CH": 4}
+
+
+class FakeBoard:
+    """uart2.config и uart2.echo шлюза; смену настроек ещё и рассылает без SID."""
+
+    def __init__(self):
+        self.config, self.echo, self.calls = dict(CONFIG), 0, []
+        self.accept_echo = True
+        self.aio = asyncio.new_event_loop()
+        self.runner = None
+        ready = threading.Event()
+        self.thread = threading.Thread(target=self._serve, args=(ready,), daemon=True)
+        self.thread.start()
+        assert ready.wait(5)
+
+    def _serve(self, ready):
+        asyncio.set_event_loop(self.aio)
+        self.aio.run_until_complete(self._start())
+        ready.set()
+        self.aio.run_forever()
+
+    async def _start(self):
+        app = web.Application()
+        app.router.add_get("/api", self._api)
+        self.runner = web.AppRunner(app)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        self.host = "127.0.0.1:%d" % site._server.sockets[0].getsockname()[1]
+
+    async def _api(self, request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        async for msg in ws:
+            req = json.loads(msg.data)
+            fid, arg = req["FID"], req["ARG"]
+            self.calls.append((fid, arg))
+            if fid == "uart2.echo":
+                self.echo = arg["E"] if self.accept_echo else 0
+                reply = {"E": self.echo}
+            else:
+                self.config.update({k: v for k, v in arg.items() if k != "WL"})
+                reply = self.config
+                await ws.send_str(json.dumps({"FID": fid, "ARG": reply}))
+            await ws.send_str(json.dumps({"FID": fid, "SID": "0x%08x" % req["SID"], "ARG": reply}))
+        return ws
+
+    def close(self):
+        asyncio.run_coroutine_threadsafe(self.runner.cleanup(), self.aio).result(5)
+        self.aio.call_soon_threadsafe(self.aio.stop)
+        self.thread.join()
+
+
+@pytest.fixture
+def board():
+    fake = FakeBoard()
+    yield fake
+    fake.close()
+
+
+def test_rs485_run_sets_echo_and_restores_port(loop, board, monkeypatch):
+    monkeypatch.setattr(stress, "kernel_messages", lambda since: [])
+    assert stress.main([loop.port, "-t", "0.3", "--rs485", board.host]) == 0
+    assert board.calls == [
+        ("uart2.config", {}),
+        ("uart2.config", {"BR": 115200, "WL": 8, "PAR": 0, "SB": 1, "MODE": 1}),
+        ("uart2.echo", {"E": 1}),
+        ("uart2.echo", {"E": 0}),
+        ("uart2.config", {"BR": 9600, "WL": 1, "PAR": 2, "SB": 1, "MODE": 0}),
+    ]
+
+
+def test_rs485_never_sends_more_than_echo_can_hold(loop):
+    t = stress.EchoStress(loop.port, 115200, margin=0.1, rs485=True)
+    t.open()
+    sizes = set()
+    send = t._send
+    t._send = lambda size: sizes.add(size) or send(size)
+    t.run(0.4, phase=0.1)
+    t.close()
+    assert counters(t) == (0, 0, 0, 0, False)
+    assert sizes == {8, 100}
+
+
+def test_rs485_no_line_restores_port(loop, board):
+    loop.silent = True
+    assert stress.main([loop.port, "-t", "1", "--rs485", board.host]) == 2
+    assert (board.echo, board.config) == (0, CONFIG)
+
+
+def test_rs485_echo_refused_restores_port(loop, board):
+    board.accept_echo = False
+    assert stress.main([loop.port, "-t", "1", "--rs485", board.host]) == 2
+    assert board.config == CONFIG
+
+
+def test_rs485_board_unreachable(loop):
+    assert stress.main([loop.port, "-t", "1", "--rs485", "127.0.0.1:1"]) == 2

@@ -1,21 +1,32 @@
 #!/usr/bin/env python3
-"""Стресс-тест USB-UART адаптера в петле: TX соединён с RX, больше ничего.
+"""Стресс-тест USB-UART адаптера: отправленное должно вернуться без изменений.
+
+Адаптер с выводами TXD/RXD — петля: TX соединён с RX, больше ничего.
 
     python3 usb_uart_stress.py /dev/ttyUSB0            # минута
     python3 usb_uart_stress.py /dev/ttyUSB0 -t 1800    # полчаса
 
-Две нагрузки по очереди, по 10 с:
+Адаптер RS-485 — эхо через шлюз: A к A, B к B (НЕ A с B). Тест сам включает
+эхо uart2 по WebSocket и в конце возвращает настройки порта; Wi-Fi до платы
+нужен только в эти два момента.
+
+    python3 usb_uart_stress.py /dev/ttyUSB0 -t 1800 --rs485 192.168.4.1
+
+Нагрузки идут по очереди, по 10 с. В петле:
   кадры  — 8 байт раз в 11 мс, как опрос Modbus;
   поток  — блоки по 1 КБ без пауз, линия занята в обе стороны.
+По RS-485 пара проводов одна, поэтому вместо потока — длинные кадры, 100 байт.
 
 Отправленное сверяется с принятым побайтно. Если порт замолчал, тест
 переоткрывает его: ожил — встал драйвер или USB, не ожил — нет петли или
-адаптера. Сообщения ядра об адаптере печатаются в конце.
+адаптера (по RS-485 — нет линии или эха платы). Сообщения ядра об адаптере печатаются в конце.
 
 Код возврата: 0 — без ошибок, 1 — были ошибки, 2 — тест не начался.
 """
 import argparse
+import asyncio
 import glob
+import json
 import os
 import random
 import re
@@ -27,6 +38,9 @@ from datetime import datetime
 import serial
 
 FRAME_SIZE, FRAME_PERIOD_S = 8, 0.011
+# Эхо шлюза отвечает, как только в приёмнике 120 байт, не дожидаясь конца кадра:
+# кадр длиннее столкнулся бы на линии с собственным эхом.
+LONG_FRAME_SIZE = 100
 BLOCK_SIZE = 1024
 BLOCKS_IN_FLIGHT = 2      # вместе меньше приёмного буфера tty (4 КБ)
 PHASE_S = 10
@@ -61,9 +75,56 @@ def kernel_messages(since):
     return [line for line in out.splitlines() if KERNEL_RE.search(line)]
 
 
-class LoopbackStress:
-    def __init__(self, port, baud, margin=REPLY_MARGIN_S):
-        self.port, self.baud, self.margin = port, baud, margin
+async def _board_session(url, calls):
+    import aiohttp      # нужен только режиму --rs485
+
+    replies = []
+    async with aiohttp.ClientSession() as session:
+        async with session.ws_connect(url) as ws:
+            for sid, (fid, arg) in enumerate(calls, 1):
+                await ws.send_str(json.dumps({"FID": fid, "SID": sid, "ARG": arg}))
+                while True:
+                    msg = await ws.receive()
+                    if msg.type != aiohttp.WSMsgType.TEXT:
+                        raise OSError(f"{fid}: соединение закрыто")
+                    reply = json.loads(msg.data)
+                    # рассылки (без SID) и чужие ответы пропускаем
+                    if reply.get("FID") == fid and int(str(reply.get("SID", 0)), 0) == sid:
+                        break
+                if not isinstance(reply.get("ARG"), dict):
+                    raise OSError(f"{fid}: отказ {reply.get('STA')}")
+                replies.append(reply["ARG"])
+    return replies
+
+
+class BoardEcho:
+    """Эхо uart2 шлюза на время теста."""
+
+    def __init__(self, host, baud):
+        self.url = f"ws://{host if ':' in host else host + ':81'}/api"
+        self.baud = baud
+        self.saved = None
+
+    def _call(self, *calls):
+        async def limited():
+            return await asyncio.wait_for(_board_session(self.url, calls), 10)
+        return asyncio.run(limited())
+
+    def on(self):
+        self.saved = self._call(("uart2.config", {}))[0]
+        want = {"BR": self.baud, "WL": 8, "PAR": 0, "SB": 1, "MODE": 1}
+        config, echo = self._call(("uart2.config", want), ("uart2.echo", {"E": 1}))
+        if (config.get("BR"), config.get("MODE"), echo.get("E")) != (self.baud, 1, 1):
+            raise OSError(f"плата не приняла настройки: {config} {echo}")
+
+    def off(self):
+        back = {k: self.saved[k] for k in ("BR", "WL", "PAR", "SB", "MODE") if k in self.saved}
+        self._call(("uart2.echo", {"E": 0}), ("uart2.config", back))
+
+
+class EchoStress:
+    def __init__(self, port, baud, margin=REPLY_MARGIN_S, rs485=False):
+        self.port, self.baud, self.margin, self.rs485 = port, baud, margin, rs485
         self.rng = random.Random(1)
         self.ser = None
         self.sent = self.received = self.exchanges = 0
@@ -138,13 +199,16 @@ class LoopbackStress:
                 log("ожил после переоткрытия: вставал драйвер или USB")
                 return
         self.dead = True
-        log("не ожил и после переоткрытия: нет петли TX-RX или адаптера")
+        log("не ожил и после переоткрытия: " +
+            ("нет линии A/B, эха платы (перезагрузилась?) или адаптера" if self.rs485
+             else "нет петли TX-RX или адаптера"))
 
-    def frames(self, until):
+    def frames(self, until, size=FRAME_SIZE):
         while time.monotonic() < until:
             start = time.monotonic()
-            data = self._send(FRAME_SIZE)
-            ok = self._check(data, self._receive(FRAME_SIZE, FRAME_SIZE))
+            data = self._send(size)
+            # по RS-485 кадр идёт туда и обратно по очереди, а не одновременно
+            ok = self._check(data, self._receive(size, size * 2 if self.rs485 else size))
             took = time.monotonic() - start
             self.exchanges += 1
             if not ok:
@@ -152,6 +216,9 @@ class LoopbackStress:
             self.max_reply_ms = max(self.max_reply_ms, took * 1000)
             time.sleep(max(0.0, FRAME_PERIOD_S - took))
         return True
+
+    def long_frames(self, until):
+        return self.frames(until, LONG_FRAME_SIZE)
 
     def stream(self, until):
         in_flight = []
@@ -174,7 +241,8 @@ class LoopbackStress:
 
     def run(self, duration, phase=PHASE_S):
         end = time.monotonic() + duration
-        loads = [("кадры", self.frames), ("поток", self.stream)]
+        loads = [("кадры", self.frames),
+                 ("длинные кадры", self.long_frames) if self.rs485 else ("поток", self.stream)]
         n = 0
         while not self.dead and time.monotonic() < end:
             name, load = loads[n % len(loads)]
@@ -194,10 +262,12 @@ class LoopbackStress:
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Стресс-тест USB-UART адаптера (TX соединён с RX)")
+    ap = argparse.ArgumentParser(description="Стресс-тест USB-UART адаптера (петля TX-RX или эхо шлюза)")
     ap.add_argument("port", nargs="?", default="/dev/ttyUSB0")
     ap.add_argument("-b", "--baud", type=int, default=115200)
     ap.add_argument("-t", "--time", type=float, default=60, help="длительность, с")
+    ap.add_argument("--rs485", metavar="АДРЕС_ПЛАТЫ",
+                    help="линия A/B к шлюзу, эхо его uart2 (адрес[:порт WebSocket])")
     args = ap.parse_args(argv)
 
     users = port_users(args.port)
@@ -206,25 +276,38 @@ def main(argv=None):
               "закройте его (эмулятор, minicom)", file=sys.stderr)
         return 2
 
+    board = BoardEcho(args.rs485, args.baud) if args.rs485 else None
     started = time.time()
-    test = LoopbackStress(args.port, args.baud)
+    test = EchoStress(args.port, args.baud, rs485=bool(board))
     try:
-        test.open()
-    except (serial.SerialException, OSError) as exc:
-        print(f"порт не открывается: {exc}", file=sys.stderr)
-        return 2
-    if not test.probe():
-        test.close()
-        print("петля не отвечает: соедините TX и RX адаптера", file=sys.stderr)
-        return 2
+        if board:
+            try:
+                board.on()
+            except Exception as exc:
+                print(f"эхо на плате не включилось ({board.url}): {exc!r}", file=sys.stderr)
+                return 2
+        try:
+            test.open()
+        except (serial.SerialException, OSError) as exc:
+            print(f"порт не открывается: {exc}", file=sys.stderr)
+            return 2
+        if not test.probe():
+            print("эха нет: проверьте линию A-A, B-B до платы" if board
+                  else "петля не отвечает: соедините TX и RX адаптера", file=sys.stderr)
+            return 2
 
-    log(f"{args.port}, {args.baud} бод, {args.time:.0f} с")
-    try:
-        test.run(args.time)
-    except KeyboardInterrupt:
-        log("прервано")
+        log(f"{args.port}, {args.baud} бод, {args.time:.0f} с")
+        try:
+            test.run(args.time)
+        except KeyboardInterrupt:
+            log("прервано")
     finally:
         test.close()
+        if board and board.saved:
+            try:
+                board.off()
+            except Exception as exc:
+                log(f"эхо uart2 на плате осталось включённым, перезагрузите её: {exc!r}")
 
     kernel = kernel_messages(started)
     print(f"\nобменов {test.exchanges}, отправлено {test.sent} байт, принято {test.received}")
