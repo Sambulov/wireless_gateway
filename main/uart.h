@@ -40,8 +40,7 @@ typedef enum {
 
 /* Распиновка платы — в конфигурации проекта (main/Kconfig.projbuild, меню
  * "Board configuration"): драйвер берёт пины оттуда, кода распиновки в
- * компонентах нет. */
-#define GW_UART_PIN_NONE   (-1)
+ * компонентах нет. Какие выводы допустимы — uart_pins.h. */
 
 #define GW_UART_PRIVATE(size)    uint32_t __private[(size + sizeof(void *) - 1) >> 2]
 

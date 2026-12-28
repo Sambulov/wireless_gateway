@@ -15,8 +15,6 @@
 #define GW_LOG_MODULE GW_LOG_APP
 #include "gw_log.h"
 
-#define LED_D2_GPIO GPIO_NUM_2
-
 /* ── Система для ядра API ───────────────────────────────────────────────────
  *
  * Ядро не знает ни FreeRTOS, ни ESP-IDF: от системы ему нужны только мьютекс,
@@ -191,8 +189,10 @@ void app_main(void)
              app_context.ap_cnf.ap.ssid, app_context.ap_cnf.ap.password);
 #endif
 
-    gpio_reset_pin(LED_D2_GPIO);
-    gpio_set_direction(LED_D2_GPIO, GPIO_MODE_OUTPUT);
+    if (CONFIG_GW_LED_GPIO >= 0) {
+        gpio_reset_pin(CONFIG_GW_LED_GPIO);
+        gpio_set_direction(CONFIG_GW_LED_GPIO, GPIO_MODE_OUTPUT);
+    }
 
     /* system HW */
     if(gw_uart_init(&(app_context.uart.port[0].desc) , GW_UART_PORT_0, GW_UART_RX_RING))
@@ -325,7 +325,8 @@ void app_main(void)
         if (++led_tick >= CONFIG_FREERTOS_HZ) {
             led_tick = 0;
             led_state ^= 1;
-            gpio_set_level(LED_D2_GPIO, led_state);
+            if (CONFIG_GW_LED_GPIO >= 0)
+                gpio_set_level(CONFIG_GW_LED_GPIO, led_state);
         }
         /* Отдать процессор остальным задачам и холостой задаче (сброс WDT).
          * Один тик FreeRTOS — в миллисекундах, как их понимает платформа. */

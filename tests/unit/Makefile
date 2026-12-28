@@ -68,6 +68,8 @@ C_SRCS := \
     ws_msg.c \
     ws_out.c \
     uart_rx_pump.c \
+    uart_pins_esp32.c \
+    uart_pins_esp32s3.c \
     SegmentedRing.c \
     GwJson.c \
     jsmn.c \
@@ -96,7 +98,8 @@ CPP_SRCS := \
     WsMsgTest.cpp \
     WsOutTest.cpp \
     SegRingTest.cpp \
-    UartRxPumpTest.cpp
+    UartRxPumpTest.cpp \
+    UartPinsTest.cpp
 
 C_OBJS   := $(patsubst %.c,  $(BUILD)/%.o, $(C_SRCS))
 CPP_OBJS := $(patsubst %.cpp,$(BUILD)/%.o, $(CPP_SRCS))
@@ -118,6 +121,10 @@ $(OBJS): Makefile
 
 $(TARGET): $(OBJS) | $(BUILD)
 	g++ $^ $(LDFLAGS) -o $@
+
+# Реализации uart_pins.h для разных кристаллов объявляют одни и те же имена.
+$(BUILD)/uart_pins_%.o: CFLAGS += -Duart_pin_ok=uart_pin_ok_$(*:uart_pins_%=%) \
+                                  -Duart_pin_has_pullup=uart_pin_has_pullup_$(*:uart_pins_%=%)
 
 # -MMD: рядом с объектом кладётся список заголовков, от которых он зависит.
 # Без этого правка uart.h/app.h не пересобирала объекты, и тесты падали на
