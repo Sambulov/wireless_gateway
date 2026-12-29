@@ -108,6 +108,27 @@ static void api_worker_task(void *param)
     }
 }
 
+#define SERVICE_TASK_PRIO       0
+#define SERVICE_TASK_STACK      3072
+#define SERVICE_TASK_PERIOD_MS  1000
+
+static void service_log_memory(void)
+{
+    LOGI("service", "heap free %lu, min %lu",
+         (unsigned long)esp_get_free_heap_size(),
+         (unsigned long)esp_get_minimum_free_heap_size());
+}
+
+static void service_task(void *param)
+{
+    (void)param;
+
+    for (;;) {
+        service_log_memory();
+        platform_delay_ms(SERVICE_TASK_PERIOD_MS);
+    }
+}
+
 /* ── Что оказано интерфейсу ────────────────────────────────────────────────
  *
  * Набор путей у объектов всех интерфейсов один. Прошивки по HTTP нет: маршрута
@@ -318,6 +339,9 @@ void app_main(void)
     } else {
         ESP_LOGE(TAG, "API cores not started, services left down");
     }
+
+    platform_task_create(service_task, "service", SERVICE_TASK_STACK, NULL,
+                         SERVICE_TASK_PRIO);
 
     uint32_t led_tick = 0;
     uint8_t led_state = 0;
