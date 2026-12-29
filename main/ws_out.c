@@ -19,6 +19,7 @@ typedef struct {
     uint32_t       ctrl_since;
     uint8_t        ctrl_pending;
     uint8_t        close_after;  /* CLOSE ждёт, пока допишется начатый кадр */
+    uint8_t        closing;      /* CLOSE поставлен: новых кадров данных нет */
 } ws_out_private_t;
 
 LIB_ASSERRT_STRUCTURE_CAST(ws_out_private_t, ws_out_t, WS_OUT_PRIVATE_SIZE, "ws_out.h");
@@ -93,6 +94,7 @@ ws_out_result_t ws_out_flush(ws_out_t *o, ws_out_write_t write, void *ctx,
                              uint32_t now, uint32_t dead_ticks) {
     ws_out_private_t *p = P(o);
     if(!ws_out_busy(o)) return WS_OUT_IDLE;
+    if(p->closing && ws_out_at_boundary(o)) return WS_OUT_PENDING;
     uint32_t before = p->hdr_off + p->off;
     /* Ожидания нет: остаток допишет следующий вызов. Ограничение числа проходов —
      * чтобы один быстрый клиент не держал вызывающего бесконечно. */
@@ -127,10 +129,6 @@ ws_out_result_t ws_out_flush(ws_out_t *o, ws_out_write_t write, void *ctx,
 
 uint8_t ws_out_ctrl_pending(const ws_out_t *o) { return CP(o)->ctrl_pending; }
 
-uint8_t ws_out_close_now_ok(const ws_out_t *o) {
-    return !CP(o)->ctrl_pending && ws_out_at_boundary(o);
-}
-
 void ws_out_ctrl_drop(ws_out_t *o) {
     ws_out_private_t *p = P(o);
     p->ctrl_pending = 0;
@@ -152,6 +150,7 @@ uint8_t ws_out_ctrl_stage(ws_out_t *o, uint8_t opcode, const uint8_t *payload,
                           uint32_t len, uint32_t now) {
     ws_out_private_t *p = P(o);
     if(len > WS_OUT_CTRL_PAYLOAD_MAX || (payload == NULL && len)) return 0;
+    if(opcode == 0x8) p->closing = 1;
     if(p->ctrl_pending && p->ctrl_off) {
         /* начатый кадр не трогаем; CLOSE отвечать обязательно — после него */
         if(opcode == 0x8) p->close_after = 1;

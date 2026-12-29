@@ -7,6 +7,7 @@
 #include "esp_timer.h"
 #include "app.h"
 #include "uart.h"
+#include "uart_pins.h"
 #include "uart_rx_pump.h"
 
 #define GW_LOG_MODULE GW_LOG_UART
@@ -340,20 +341,6 @@ uint8_t gw_uart_set(void *desc, const gw_uart_config_t *cnf) {
     return 1;
 }
 
-/* Вывод годится под UART? 6..11 заняты flash, 34..39 только вход. */
-static uint8_t uart_pin_ok(int8_t pin, uint8_t output)
-{
-    if (pin == GW_UART_PIN_NONE)
-        return 1;
-    if (pin < 0 || pin > 39)
-        return 0;
-    if (pin >= 6 && pin <= 11)
-        return 0;                        /* SPI-flash */
-    if (output && pin >= 34 && pin <= 39)
-        return 0;                        /* только вход */
-    return 1;
-}
-
 uint8_t gw_uart_init(void *desc, gw_uart_port_t port, uint32_t buffer_size) {
     gw_uart_private_t *uart = (gw_uart_private_t *) desc;
     switch (port) {
@@ -363,9 +350,11 @@ uint8_t gw_uart_init(void *desc, gw_uart_port_t port, uint32_t buffer_size) {
         default: return 0;
     }
     uart->port = port;
-    /* Умолчание по порту — обычный UART; режим задаётся только настройкой порта
-     * (uartN.config, MODE). */
+    /* Умолчание по порту — обычный UART, кроме UART2: его режим задаёт плата
+     * (GW_UART2_MODE). Дальше режим меняет настройка порта (uartN.config, MODE). */
     gw_uart_config_t cnf = gw_uart_config_default;
+    if (uart->port == UART_NUM_2)
+        cnf.mode = (gw_uart_mode_t)CONFIG_GW_UART2_MODE;
     uint8_t result = gw_uart_set(desc, &cnf);
     int rxp, txp, rtsp;
     int cts = UART_PIN_NO_CHANGE;
@@ -390,8 +379,8 @@ uint8_t gw_uart_init(void *desc, gw_uart_port_t port, uint32_t buffer_size) {
             rtsp = CONFIG_GW_UART2_RTS;
             break;
     }
-    if (!uart_pin_ok((int8_t)txp, 1) || !uart_pin_ok((int8_t)rxp, 0)
-        || !uart_pin_ok((int8_t)rtsp, 1)) {
+    if (!uart_pin_ok(txp, 1) || !uart_pin_ok(rxp, 0)
+        || !uart_pin_ok(rtsp, 1)) {
         ESP_LOGE(TAG, "UART %d: недопустимые пины TX=%d RX=%d RTS=%d", uart->port, txp, rxp, rtsp);
         return 0;
     }
@@ -399,8 +388,8 @@ uint8_t gw_uart_init(void *desc, gw_uart_port_t port, uint32_t buffer_size) {
     /* Подтяжка RX: драйвер её не включает, и неподключённый вход висит в
      * воздухе — ловит наводку от соседних линий (передачи другого порта) и
      * выдаёт её как принятые байты. Покой UART — единица, подтяжка его и
-     * держит. На 34..39 подтяжки нет в железе — там нужна внешняя. */
-    if (result && rxp >= 34)
+     * держит. У ESP32 на 34..39 подтяжки нет в железе — там нужна внешняя. */
+    if (result && rxp >= 0 && !uart_pin_has_pullup(rxp))
         ESP_LOGW(TAG, "UART %d: RX=%d без внутренней подтяжки — нужна внешняя", uart->port, rxp);
     else if (result && rxp >= 0)
         gpio_pullup_en((gpio_num_t)rxp);

@@ -90,47 +90,73 @@ menu "Project Configuration"
     # не знают — берут её отсюда. Нумерация портов АППАРАТНАЯ (uart0 — консоль),
     # она же в именах FID (uart0.config, uart1.rx, ...).
     #
-    # Годятся не любые выводы ESP32: 6..11 заняты SPI-flash, 34..39 работают
-    # только на вход (годятся под RX, но не под TX/RTS), 0/2/5/12/15 — strapping.
+    # Значения для конкретной платы — в её sdkconfig.defaults.*. Годятся не любые
+    # выводы (проверка — uart_pins_<кристалл>.c). ESP32: 6..11 заняты SPI-flash,
+    # 34..39 работают только на вход (годятся под RX, но не под TX/RTS),
+    # 0/2/5/12/15 — strapping.
     # -1 — пин не назначен (для RTS это «автонаправление по линии TX»).
 
     menu "Board configuration"
         config GW_UART0_TX
             int "UART0 TX (консоль, лог и загрузчик)"
+            range -1 48 if IDF_TARGET_ESP32S3
             range -1 39
             default 1
         config GW_UART0_RX
             int "UART0 RX (консоль)"
+            range -1 48 if IDF_TARGET_ESP32S3
             range -1 39
             default 3
         config GW_UART0_RTS
             int "UART0 RTS"
+            range -1 48 if IDF_TARGET_ESP32S3
             range -1 39
             default 22
         config GW_UART1_TX
             int "UART1 TX"
+            range -1 48 if IDF_TARGET_ESP32S3
             range -1 39
             default 19
         config GW_UART1_RX
             int "UART1 RX"
+            range -1 48 if IDF_TARGET_ESP32S3
             range -1 39
             default 18
         config GW_UART1_RTS
             int "UART1 RTS"
+            range -1 48 if IDF_TARGET_ESP32S3
             range -1 39
             default 21
         config GW_UART2_TX
             int "UART2 TX"
+            range -1 48 if IDF_TARGET_ESP32S3
             range -1 39
             default 17
         config GW_UART2_RX
             int "UART2 RX"
+            range -1 48 if IDF_TARGET_ESP32S3
             range -1 39
             default 16
         config GW_UART2_RTS
             int "UART2 RTS"
+            range -1 48 if IDF_TARGET_ESP32S3
             range -1 39
             default 23
+        config GW_UART2_MODE
+            int "UART2: режим при старте"
+            range 0 2
+            default 0
+            help
+                0 — обычный UART, 1 — полудуплекс RS-485 (RTS управляет
+                направлением), 2 — однопроводный. Значения — как у MODE в
+                uart2.config.
+        config GW_LED_GPIO
+            int "Светодиод «прошивка жива»"
+            range -1 48 if IDF_TARGET_ESP32S3
+            range -1 33
+            default 2
+            help
+                Мигает раз в секунду. -1 — светодиода на плате нет.
     endmenu
 
     config TEST_STRING

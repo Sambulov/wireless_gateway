@@ -134,5 +134,17 @@ idf.py -p /dev/ttyUSB0 flash monitor
 make -C tests/unit && tests/unit/build/test_runner
 ```
 
+Плата Waveshare ESP32-S3-Relay-1CH — отдельная конфигурация
+(`sdkconfig.defaults.esp32s3_relay_1ch`, `partitions_16mb.csv`) и свой каталог
+сборки, сборку для ESP32 она не трогает:
+
+```sh
+./build_esp32s3_relay_1ch.sh                        # собрать
+./build_esp32s3_relay_1ch.sh -p /dev/ttyACM0 flash monitor
+```
+
+RS-485 платы — `uart2` (полудуплекс с самого старта), `uart1` выведен на
+гребёнку: TX=IO4, RX=IO5, RTS=IO6. Реле (IO47) прошивка пока не управляет.
+
 Тесты собираются хостовым компилятором, поэтому `make` запускать в шелле БЕЗ
 активации IDF (иначе подхватится xtensa-тулчейн).

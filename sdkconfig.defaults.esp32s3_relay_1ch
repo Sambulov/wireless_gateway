@@ -1,0 +1,39 @@
+# Waveshare ESP32-S3-Relay-1CH: ESP32-S3R8, flash W25Q128 (16 МБ, quad), PSRAM
+# 8 МБ (octal). Накладывается поверх sdkconfig.defaults, см.
+# build_esp32s3_relay_1ch.sh. Распиновка — по схеме платы:
+# https://files.waveshare.com/wiki/ESP32-S3-Relay-1CH/ESP32-S3-Relay-1CH-schematic.pdf
+CONFIG_IDF_TARGET="esp32s3"
+
+# CONFIG_ESPTOOLPY_FLASHSIZE_4MB is not set
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb.csv"
+
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+# Плату продают и с другими модулями: без PSRAM прошивка должна стартовать.
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+
+# Type-C подключён прямо к USB кристалла (IO19/IO20), моста USB-UART нет. UART0
+# выведен только на гребёнку, поэтому журнал дублируется в USB.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
+
+# UART0 — гребёнка P1, контакты TXD/RXD.
+CONFIG_GW_UART0_TX=43
+CONFIG_GW_UART0_RX=44
+CONFIG_GW_UART0_RTS=-1
+# UART1 — свободные выводы той же гребёнки.
+CONFIG_GW_UART1_TX=4
+CONFIG_GW_UART1_RX=5
+CONFIG_GW_UART1_RTS=6
+# UART2 — RS-485 на клеммах A/B: страницы по умолчанию работают с uart2.
+CONFIG_GW_UART2_TX=17
+CONFIG_GW_UART2_RX=18
+CONFIG_GW_UART2_RTS=21
+# DE и /RE приёмопередатчика соединены и управляются RTS. В обычном режиме UART
+# RTS стоит в единице: передатчик держит шину, приёмник выключен.
+CONFIG_GW_UART2_MODE=1
+
+# Своего светодиода у прошивки на плате нет: IO2 выведен на разъём J5.
+CONFIG_GW_LED_GPIO=-1

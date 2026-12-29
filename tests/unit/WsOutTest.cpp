@@ -215,14 +215,23 @@ TEST(WsOut, ControlPayloadOverTheLimitIsRefused) {
     CHECK(ws_out_ctrl_stage(&o, 0xA, big, WS_OUT_CTRL_PAYLOAD_MAX, 0));
 }
 
-TEST(WsOut, CloseCanBeWrittenDirectlyOnlyAtAQuietBoundary) {
-    CHECK(ws_out_close_now_ok(&o));
-    CHECK(ws_out_start_text(&o, (const uint8_t *)"0123456789", 10, 0));
-    CHECK(ws_out_close_now_ok(&o));                           /* кадр не начат */
+TEST(WsOut, StagedCloseLetsOnlyTheStartedFrameFinish) {
+    CHECK(ws_out_start_text(&o, (const uint8_t *)"first", 5, 0));
     s.cap = 3;
     ws_out_flush(&o, fake_write, &s, 0, DEAD);
-    CHECK_FALSE(ws_out_close_now_ok(&o));                     /* посреди кадра */
-    ws_out_drop(&o);
-    CHECK(ws_out_ctrl_stage(&o, 0xA, NULL, 0, 0));
-    CHECK_FALSE(ws_out_close_now_ok(&o));                     /* стоит PONG */
+    CHECK(ws_out_ctrl_stage(&o, 0x8, NULL, 0, 0));
+    s.cap = 1000;
+    LONGS_EQUAL(WS_OUT_DONE, ws_out_flush(&o, fake_write, &s, 0, DEAD));
+    CHECK(ws_out_start_text(&o, (const uint8_t *)"second", 6, 0));
+    LONGS_EQUAL(WS_OUT_PENDING, ws_out_flush(&o, fake_write, &s, 0, DEAD));
+    LONGS_EQUAL(WS_OUT_CTRL_IDLE, ws_out_ctrl_flush(&o, fake_write, &s, 0, DEAD));
+    LONGS_EQUAL(WS_OUT_PENDING, ws_out_flush(&o, fake_write, &s, 0, DEAD));
+    STRCMP_EQUAL((text_frame("first") + ctrl_frame(0x8, "")).c_str(), s.wire.c_str());
+}
+
+TEST(WsOut, ResetForgetsClose) {
+    CHECK(ws_out_ctrl_stage(&o, 0x8, NULL, 0, 0));
+    ws_out_reset(&o);
+    CHECK(ws_out_start_text(&o, (const uint8_t *)"data", 4, 0));
+    LONGS_EQUAL(WS_OUT_DONE, ws_out_flush(&o, fake_write, &s, 0, DEAD));
 }
