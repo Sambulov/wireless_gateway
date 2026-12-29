@@ -19,7 +19,6 @@
 #include "connection.h"
 #include "net_internal.h"
 
-#define GW_LOG_MODULE GW_LOG_WIFI
 #include "gw_log.h"
 
 /* ── Заказанные MAC адреса интерфейсов ────────────────────────────────────── */

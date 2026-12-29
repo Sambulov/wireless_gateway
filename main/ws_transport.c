@@ -20,7 +20,6 @@
 #include "ws_out.h"
 #include "platform.h"
 
-#define GW_LOG_MODULE GW_LOG_WS
 #include "gw_log.h"
 
 static const char *TAG = "ws_transport";

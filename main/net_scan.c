@@ -23,7 +23,6 @@
 #include "connection.h"
 #include "net_internal.h"
 
-#define GW_LOG_MODULE GW_LOG_SCAN
 #include "gw_log.h"
 
 #define SCAN_CH_FIRST     1      /* первый канал 2.4 ГГц */

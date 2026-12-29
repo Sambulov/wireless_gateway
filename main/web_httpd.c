@@ -15,7 +15,6 @@
 #include "web_httpd.h"
 #include "web_server.h"
 
-#define GW_LOG_MODULE GW_LOG_HTTP
 #include "gw_log.h"
 
 static const char *TAG = "web_httpd";
@@ -363,7 +362,7 @@ static void port_event_handler(void *arg, esp_event_base_t event_base,
          * переключателем. */
         case HTTP_SERVER_EVENT_ON_DATA:
         case HTTP_SERVER_EVENT_SENT_DATA:
-            if (GW_LOG_HTTP) LOGD(TAG, "%s: fd=%d len=%d",
+            if (GW_LOG_HTTP_DATA) LOGD(TAG, "%s: fd=%d len=%d",
                      (event_id == HTTP_SERVER_EVENT_ON_DATA) ? "on data" : "data sent",
                      ((esp_http_server_event_data *)event_data)->fd,
                      ((esp_http_server_event_data *)event_data)->data_len);

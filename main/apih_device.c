@@ -21,7 +21,6 @@
 #include "apih_sys_internal.h"
 #include "health_log.h"
 
-#define GW_LOG_MODULE GW_LOG_API
 #include "gw_log.h"
 
 #define REBOOT_DELAY_MS 1000

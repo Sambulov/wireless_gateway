@@ -11,7 +11,6 @@
 #include "web_iface_policy.h"
 #include "ws_transport.h"
 
-#define GW_LOG_MODULE GW_LOG_HTTP
 #include "gw_log.h"
 
 static const char *TAG = "web_server";

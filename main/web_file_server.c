@@ -12,7 +12,6 @@
 #include "app.h"
 #include "fs_path.h"
 
-#define GW_LOG_MODULE GW_LOG_HTTP
 #include "gw_log.h"
 
 #define FILE_PATH_MAX  256

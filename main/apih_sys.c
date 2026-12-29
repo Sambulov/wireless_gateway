@@ -18,7 +18,6 @@
 
 #include "apih_sys_internal.h"
 
-#define GW_LOG_MODULE GW_LOG_API
 #include "gw_log.h"
 
 /* проверочный echo: аргумент возвращается без изменений, пустой запрос — "null" */

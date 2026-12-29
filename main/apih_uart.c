@@ -12,7 +12,6 @@
 #include "platform.h"
 #include "CodeLib.h"          /* кольцо приёма — CodeLibrary/CL/SegmentedRing */
 
-#define GW_LOG_MODULE GW_LOG_UART
 #include "gw_log.h"
 
 typedef struct {

@@ -11,7 +11,6 @@
 #include "hal/uart_ll.h"
 #include "uart_rx_pump.h"
 
-#define GW_LOG_MODULE GW_LOG_UART
 #include "gw_log.h"
 
 typedef struct {

@@ -103,13 +103,6 @@ static void platform_log_write(esp_log_level_t level, const char *tag, const cha
     ESP_LOG_LEVEL(level, tag, "%s", buf);
 }
 
-void platform_log_i(const char *tag, const char *fmt, ...) {
-    va_list args;
-    va_start(args, fmt);
-    platform_log_write(ESP_LOG_INFO, tag, fmt, args);
-    va_end(args);
-}
-
 void platform_log_d(const char *tag, const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -159,8 +152,7 @@ static int log_to_console_and_sink(const char *fmt, va_list args) {
     return log_console(fmt, args);
 }
 
-void platform_log_only_to_sink(char level, const char *tag, const char *fmt, ...) {
-    va_list args;
+static void write_only_to_sink(char level, const char *tag, const char *fmt, va_list args) {
     int len;
 
     if (!can_write_to_sink()) return;
@@ -168,13 +160,27 @@ void platform_log_only_to_sink(char level, const char *tag, const char *fmt, ...
     len = snprintf(log_line, sizeof(log_line), "%c (%lu) %s: ", level,
                    (unsigned long)esp_log_timestamp(), tag);
     if (len > 0 && len < (int)sizeof(log_line)) {
-        va_start(args, fmt);
         len += vsnprintf(log_line + len, sizeof(log_line) - len, fmt, args);
-        va_end(args);
         if (len < (int)sizeof(log_line) && log_line[len - 1] != '\n') log_line[len++] = '\n';
     }
     send_line_to_sink(len);
     xSemaphoreGive(log_line_mutex);
+}
+
+void platform_log_only_to_sink(char level, const char *tag, const char *fmt, ...) {
+    va_list args;
+
+    va_start(args, fmt);
+    write_only_to_sink(level, tag, fmt, args);
+    va_end(args);
+}
+
+void platform_log_i(const char *tag, const char *fmt, ...) {
+    va_list args;
+
+    va_start(args, fmt);
+    write_only_to_sink('I', tag, fmt, args);
+    va_end(args);
 }
 
 void platform_log_copy_to(platform_log_sink_t sink) {

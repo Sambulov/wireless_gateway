@@ -7,7 +7,6 @@
 
 #include "app.h"
 
-#define GW_LOG_MODULE GW_LOG_NVS
 #include "gw_log.h"
 
 #define NVS_NAMESPACE "wifi_config"
