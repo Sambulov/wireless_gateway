@@ -48,9 +48,8 @@ static void app_system_mutex_give(void *context, void *mutex)
 }
 
 /* Журнал ядра: строка уже собрана ядром, varargs раскладываем здесь. Уровни —
- * API_LOG_* (api.h), а не уровни ESP-IDF: ядро про него не знает. Информационные
- * строки ядра идут под тем же переключателем, что и логи служб (в обычной работе
- * их 50+ на старте); предупреждения и ошибки — всегда. */
+ * API_LOG_* (api.h), а не уровни ESP-IDF: ядро про него не знает. Правила те же,
+ * что у LOGI и LOGD (gw_log.h). */
 static void app_system_log(void *context, int level, const char *tag, const char *fmt, ...)
 {
     (void)context;
@@ -63,17 +62,17 @@ static void app_system_log(void *context, int level, const char *tag, const char
         platform_log_w(tag, "%s", buf);
         return;
     }
-#if GW_LOG_API
     char buf[160];
     va_list args;
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    if (level >= API_LOG_INFO)
+    if (level < API_LOG_INFO)
+        platform_log_only_to_sink('D', tag, "%s", buf);
+    else if (GW_LOG_API)
         platform_log_i(tag, "%s", buf);
     else
-        platform_log_d(tag, "%s", buf);
-#endif
+        platform_log_only_to_sink('I', tag, "%s", buf);
 }
 
 /* Время ядру нужно в миллисекундах (ARG.RDL и период такта), а тик платформы —
@@ -216,7 +215,6 @@ void app_main(void)
 
     logger_init();
     platform_log_copy_to(logger_write);
-    health_log_restart_reason();
 
     if (CONFIG_GW_LED_GPIO >= 0) {
         gpio_reset_pin(CONFIG_GW_LED_GPIO);
@@ -350,6 +348,7 @@ void app_main(void)
 
     platform_task_create(service_task, "service", SERVICE_TASK_STACK, NULL,
                          SERVICE_TASK_PRIO);
+    health_log_restart_reason();
     logger_start();
 
     uint32_t led_tick = 0;

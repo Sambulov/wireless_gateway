@@ -159,19 +159,19 @@ static int log_to_console_and_sink(const char *fmt, va_list args) {
     return log_console(fmt, args);
 }
 
-void platform_log_only_to_sink(const char *tag, const char *fmt, ...) {
+void platform_log_only_to_sink(char level, const char *tag, const char *fmt, ...) {
     va_list args;
     int len;
 
     if (!can_write_to_sink()) return;
     xSemaphoreTake(log_line_mutex, portMAX_DELAY);
-    len = snprintf(log_line, sizeof(log_line), "D (%lu) %s: ",
+    len = snprintf(log_line, sizeof(log_line), "%c (%lu) %s: ", level,
                    (unsigned long)esp_log_timestamp(), tag);
     if (len > 0 && len < (int)sizeof(log_line)) {
         va_start(args, fmt);
         len += vsnprintf(log_line + len, sizeof(log_line) - len, fmt, args);
         va_end(args);
-        if (len < (int)sizeof(log_line)) log_line[len++] = '\n';
+        if (len < (int)sizeof(log_line) && log_line[len - 1] != '\n') log_line[len++] = '\n';
     }
     send_line_to_sink(len);
     xSemaphoreGive(log_line_mutex);

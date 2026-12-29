@@ -243,6 +243,10 @@ void platform_log_w(const char *tag, const char *fmt, ...) {
     stub_log_w_count++;
 }
 
+void platform_log_only_to_sink(char level, const char *tag, const char *fmt, ...) {
+    (void)level; (void)tag; (void)fmt;
+}
+
 uint32_t system_stub_log_i_count(void) { return stub_log_i_count; }
 uint32_t system_stub_log_w_count(void) { return stub_log_w_count; }
 

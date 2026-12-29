@@ -289,7 +289,6 @@ static uart_mode_t uart_mode_idf(gw_uart_mode_t mode) {
                                                     : UART_MODE_UART;
 }
 
-#if GW_LOG_MODULE
 static const char *uart_mode_name(gw_uart_mode_t mode) {
     switch (mode) {
         case GW_UART_MODE_RS485_HALF_DUPLEX: return "полудуплекс";
@@ -298,7 +297,6 @@ static const char *uart_mode_name(gw_uart_mode_t mode) {
         default:                             return "UART";
     }
 }
-#endif
 
 uint8_t gw_uart_set(void *desc, const gw_uart_config_t *cnf) {
     gw_uart_private_t *uart = (gw_uart_private_t *) desc;

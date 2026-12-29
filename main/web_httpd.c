@@ -359,11 +359,11 @@ static void port_event_handler(void *arg, esp_event_base_t event_base,
             LOGD(TAG, "headers sent: '%08lx'", (unsigned long)(uintptr_t)event_data);
             break;
         /* Эти два события приходят НА КАЖДУЮ порцию данных в обе стороны.
-         * Логировать их на уровне WARN нельзя: вывод в консоль синхронный и
-         * тормозит задачу httpd прямо посреди отдачи файла. */
+         * Одна страница вытеснила бы ими весь журнал, поэтому они только под
+         * переключателем. */
         case HTTP_SERVER_EVENT_ON_DATA:
         case HTTP_SERVER_EVENT_SENT_DATA:
-            LOGD(TAG, "%s: fd=%d len=%d",
+            if (GW_LOG_HTTP) LOGD(TAG, "%s: fd=%d len=%d",
                      (event_id == HTTP_SERVER_EVENT_ON_DATA) ? "on data" : "data sent",
                      ((esp_http_server_event_data *)event_data)->fd,
                      ((esp_http_server_event_data *)event_data)->data_len);

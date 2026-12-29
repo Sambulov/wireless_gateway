@@ -5,9 +5,10 @@
 #endif
 #include "platform.h"
 
-/* Переключатели информационных логов по видам модулей. По умолчанию выключены:
- * в обычной работе консоль молчит. Предупреждения и ошибки (ESP_LOGW/ESP_LOGE)
- * остаются всегда — их скрывать нельзя.
+/* LOGI и LOGD всегда идут в logger (страница log.html). Переключатель модуля
+ * добавляет LOGI ещё и в консоль: она синхронная и тормозит пишущую задачу,
+ * поэтому по умолчанию почти все выключены. LOGD в консоль не выводится.
+ * Предупреждения и ошибки (ESP_LOGW/ESP_LOGE) видны везде и всегда.
  *
  * Включение — через define при сборке: либо точечно (GW_LOG_UART=1), либо всё
  * сразу (GW_LOG_ALL=1). Модуль выбирает свой переключатель ДО include:
@@ -56,8 +57,7 @@
 
 #if GW_LOG_MODULE
 #define LOGI(tag, fmt, ...) ESP_LOGI(tag, fmt, ##__VA_ARGS__)
-#define LOGD(tag, fmt, ...) platform_log_only_to_sink(tag, fmt, ##__VA_ARGS__)
 #else
-#define LOGI(tag, fmt, ...) ((void)0)
-#define LOGD(tag, fmt, ...) ((void)0)
+#define LOGI(tag, fmt, ...) platform_log_only_to_sink('I', tag, fmt, ##__VA_ARGS__)
 #endif
+#define LOGD(tag, fmt, ...) platform_log_only_to_sink('D', tag, fmt, ##__VA_ARGS__)
