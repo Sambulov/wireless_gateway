@@ -5,6 +5,7 @@ extern "C" {
 
 #include "CppUTest/TestHarness.h"
 
+#include <string.h>
 #include <initializer_list>
 #include <vector>
 
@@ -24,8 +25,8 @@ TEST_GROUP(ModbusLog) {
         f.ucLengthCode = length;
         return f;
     }
-    void request(uint8_t function = 3, uint16_t count = 2) {
-        modbus_frame_t f = frame(1, function);
+    void request(uint8_t function = 3, uint16_t count = 2, uint8_t address = 1) {
+        modbus_frame_t f = frame(address, function);
         f.usRegAddr = 10;
         f.usRegValueCount = count;
         modbus_log_request(&log, &f, 500);
@@ -167,4 +168,44 @@ TEST(ModbusLog, BytesWithoutRequestAreIgnored) {
     request();
     timeout();
     STRCMP_CONTAINS("молчит", system_stub_log_text());
+}
+
+TEST(ModbusLog, RefusalAfterNoiseIsStillRefusal) {
+    request();
+    receive({ 0x00 });
+    receive({ 0x01, 0x83, 0x02, 0xC0, 0xF1 });
+    result(1, 0x83, 2);
+    STRCMP_CONTAINS("отказал", system_stub_log_text());
+    STRCMP_CONTAINS("код 2", system_stub_log_text());
+}
+
+TEST(ModbusLog, GatewayCodesFromDeviceAreRefusals) {
+    request();
+    receive({ 0x01, 0x83, 0x0B, 0x00, 0xF7 });
+    timeout();
+    STRCMP_CONTAINS("код 11", system_stub_log_text());
+}
+
+TEST(ModbusLog, DevicesOnOnePortAreCountedApart) {
+    for (int i = 0; i < 3; i++) {
+        request();
+        timeout();
+        request(3, 2, 2);
+        result(2, 3, 4);
+        system_stub_advance_time(LOG_LIMIT_PERIOD_MS);
+    }
+    CHECK(strstr(system_stub_log_text(), "прибор 2") == NULL);
+    system_stub_log_clear();
+    request(3, 2, 2);
+    result(2, 0x83, 0x0B);
+    STRCMP_EQUAL("W uart2: прибор 2 молчит 500 мс, FN3, регистр 10\n", system_stub_log_text());
+}
+
+TEST(ModbusLog, MoreDevicesThanPlacesStillLogged) {
+    for (int address = 1; address <= MODBUS_LOG_DEVICES + 2; address++) {
+        system_stub_log_clear();
+        request(3, 2, (uint8_t)address);
+        result((uint8_t)address, 0x83, 0x0B);
+        STRCMP_CONTAINS("молчит", system_stub_log_text());
+    }
 }

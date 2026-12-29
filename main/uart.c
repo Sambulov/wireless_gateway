@@ -8,7 +8,6 @@
 #include "app.h"
 #include "uart.h"
 #include "uart_pins.h"
-#include "log_limit.h"
 #include "hal/uart_ll.h"
 #include "uart_rx_pump.h"
 
@@ -177,25 +176,36 @@ static const uart_rx_pump_ops_t uart_pump_ops = {
 static uart_rx_pump_t uart_pump[3];
 
 typedef enum {
+    LINE_ERROR_OVERFLOW,
     LINE_ERROR_BREAK,
     LINE_ERROR_PARITY,
     LINE_ERROR_FRAME,
     LINE_ERROR_COUNT,
 } line_error_t;
 
-static void report_line_error(int port, line_error_t error) {
-    static const char *const text[LINE_ERROR_COUNT] = {
-        [LINE_ERROR_BREAK]  = "линия долго в нуле (обрыв, замыкание или перепутаны A и B)",
-        [LINE_ERROR_PARITY] = "ошибка чётности (помеха или другая чётность у прибора)",
-        [LINE_ERROR_FRAME]  = "ошибка кадра (помеха или другая скорость у прибора)",
-    };
-    static log_limit_t limits[3][LINE_ERROR_COUNT];
-    uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-    uint32_t skipped;
+static uint32_t line_errors[3][LINE_ERROR_COUNT];
 
-    if (log_limit_pass(&limits[port][error], now, &skipped))
-        ESP_LOGW("uart", "uart%d: %s, до этого пропущено сообщений %lu", port, text[error],
-                 (unsigned long)skipped);
+static void count_line_error(int port, line_error_t error) {
+    __atomic_add_fetch(&line_errors[port][error], 1, __ATOMIC_RELAXED);
+}
+
+void gw_uart_log_line_errors(void) {
+    static const char *const text[LINE_ERROR_COUNT] = {
+        [LINE_ERROR_OVERFLOW] = "переполнение приёма, часть принятого потеряна",
+        [LINE_ERROR_BREAK]    = "линия долго в нуле (обрыв, замыкание или перепутаны A и B)",
+        [LINE_ERROR_PARITY]   = "ошибка чётности (помеха или другая чётность у прибора)",
+        [LINE_ERROR_FRAME]    = "ошибка кадра (помеха или другая скорость у прибора)",
+    };
+    int port;
+    int error;
+
+    for (port = 0; port < 3; port++) {
+        for (error = 0; error < LINE_ERROR_COUNT; error++) {
+            uint32_t count = __atomic_exchange_n(&line_errors[port][error], 0, __ATOMIC_RELAXED);
+            if (count)
+                ESP_LOGW("uart", "uart%d: %s, раз: %lu", port, text[error], (unsigned long)count);
+        }
+    }
 }
 
 static void uart_event_task(void *pvParameters) {
@@ -214,34 +224,20 @@ static void uart_event_task(void *pvParameters) {
             break;
         }
         /* Переполнение приёма: кольцо драйвера уже потеряло байты, но что в нём
-         * лежит — отдавать надо (uart_flush_input выбросил бы и это). Пишем не
-         * на каждое событие: консоль синхронная (115200), печать тормозит задачу
-         * приёма и усиливает переполнение. Считаем и пишем раз в секунду. */
+         * лежит — отдавать надо (uart_flush_input выбросил бы и это). */
         case UART_FIFO_OVF:
-        case UART_BUFFER_FULL: {
-            static uint32_t ovf_count[3];
-            static uint32_t ovf_ms[3];
-            uint8_t  p = (uint8_t)uart->port;
-            uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        case UART_BUFFER_FULL:
             uart->rx_lost = 1;          /* потерю отдадим клиенту меткой */
-            ovf_count[p]++;
-            if ((now - ovf_ms[p]) >= 1000) {
-                ESP_LOGW(TAG, "UART%d: переполнение приёма (событий %lu за %lu мс): часть принятого потеряна",
-                         (int)uart->port, (unsigned long)ovf_count[p],
-                         (unsigned long)(now - ovf_ms[p]));
-                ovf_count[p] = 0;
-                ovf_ms[p] = now;
-            }
+            count_line_error(uart->port, LINE_ERROR_OVERFLOW);
             break;
-        }
         case UART_BREAK:
-            report_line_error(uart->port, LINE_ERROR_BREAK);
+            count_line_error(uart->port, LINE_ERROR_BREAK);
             break;
         case UART_PARITY_ERR:
-            report_line_error(uart->port, LINE_ERROR_PARITY);
+            count_line_error(uart->port, LINE_ERROR_PARITY);
             break;
         case UART_FRAME_ERR:
-            report_line_error(uart->port, LINE_ERROR_FRAME);
+            count_line_error(uart->port, LINE_ERROR_FRAME);
             break;
         default:
             LOGI(TAG, "uart event type: %d", event.type);

@@ -1108,7 +1108,7 @@ static esp_err_t ws_httpd_control_frame(ws_transport_conn_t *conn, httpd_req_t *
 /* ESP_FAIL отсюда — «закрыть сессию сразу». Если тело кадра не прочитано, годится
  * только он: просьба web_server_session_close исполняется позже и может не пройти, а
  * httpd тем временем разобрал бы тело как следующий кадр. */
-static esp_err_t ws_httpd_handler(httpd_req_t *req) {
+static esp_err_t handle_request(httpd_req_t *req) {
     int fd = httpd_req_to_sockfd(req);
 
     if (req->method == HTTP_GET) {
@@ -1199,6 +1199,15 @@ static esp_err_t ws_httpd_handler(httpd_req_t *req) {
     }
     ws_msg_commit(conn->msg, f.len);
     return f.final ? deliver_message(conn) : ESP_OK;
+}
+
+static esp_err_t ws_httpd_handler(httpd_req_t *req) {
+    esp_err_t result = handle_request(req);
+    ws_transport_conn_t *conn = (ws_transport_conn_t *)req->sess_ctx;
+
+    if(result != ESP_OK && conn != NULL && conn->close_reason == NULL)
+        conn->close_reason = "причина строкой выше";
+    return result;
 }
 
 /* --- Соединение ----------------------------------------------------------- */

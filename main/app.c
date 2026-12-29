@@ -132,6 +132,7 @@ static void service_task(void *param)
         cpu_load_sample();
         service_log_status();
         health_log_low_stacks();
+        gw_uart_log_line_errors();
         platform_delay_ms(SERVICE_TASK_PERIOD_MS);
     }
 }

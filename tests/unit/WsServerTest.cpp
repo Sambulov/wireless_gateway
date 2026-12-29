@@ -849,6 +849,26 @@ TEST(WsServerSend, StuckClientIsLoggedOnceAndOnceWhenItReadsAgain) {
     LONGS_EQUAL(before + 2, system_stub_log_w_count());
 }
 
+TEST(WsServerSend, DropsAreLoggedAtMostOncePerPeriodAndAtClose) {
+    api_call_register(api, teardown_ask_handler, "send.slow", NULL);
+    send_text(conn, "{\"FID\":\"send.slow\",\"SID\":1}");
+    api_worker(api);
+    ws_transport_stub_set_deferred(conn, 1);
+    uint32_t before = system_stub_log_w_count();
+
+    for (int cycle = 0; cycle < 10; cycle++) {
+        for (int i = 0; i < 10; i++) api_call_group_fid_data(api, "send.slow", "{}", 2);
+        while (ws_transport_stub_pending_count(conn)) ws_transport_stub_complete_pending(conn, TRANSPORT_OK);
+    }
+    LONGS_EQUAL(before + 2, system_stub_log_w_count());
+
+    system_stub_advance_time(5000);
+    for (int i = 0; i < 10; i++) api_call_group_fid_data(api, "send.slow", "{}", 2);
+    LONGS_EQUAL(before + 3, system_stub_log_w_count());
+    ws_transport_stub_disconnect(conn);
+    LONGS_EQUAL(before + 4, system_stub_log_w_count());
+}
+
 TEST(WsServerSend, TransferErrDropsTheFrameAndKeepsThePeer) {
     /* Ошибка отправки: кадр из очереди выбрасывается, а соединение закрывает
      * транспорт — ядро лишь на него реагирует. Вызовы живут до CLOSED. */

@@ -92,7 +92,10 @@ struct api_peer {
     uint32_t calls;                   /* сколько дескрипторов ссылается на пир */
     uint8_t  tx_busy;                 /* голова очереди у транспорта */
     uint8_t  closed;                  /* соединения уже нет: ждёт уборки */
-    uint32_t dropped_in_row;
+    uint32_t dropped;
+    uint32_t drop_logged_at;
+    uint8_t  drop_ever_logged;
+    uint8_t  drop_is_open;
 };
 
 /* ── Состояние ядра ──────────────────────────────────────────────────────── */
@@ -260,6 +263,28 @@ static void api_peer_tx_action(api_private_t *core, api_peer_t *peer) {
     }
 }
 
+#define API_DROP_LOG_PERIOD_MS 5000
+
+static void api_log_drop(api_private_t *core, api_peer_t *peer) {
+    uint32_t now = core->system->time_ms(core->system->context);
+
+    peer->dropped++;
+    if(peer->drop_is_open) return;
+    if(peer->drop_ever_logged && (now - peer->drop_logged_at < API_DROP_LOG_PERIOD_MS)) return;
+    peer->drop_is_open = 1;
+    peer->drop_ever_logged = 1;
+    peer->drop_logged_at = now;
+    api_log(core, API_LOG_WARN, "Peer %p tx queue full, frames are being dropped", peer->conn);
+}
+
+static void api_log_drops_end(api_private_t *core, api_peer_t *peer, const char *event) {
+    if(!peer->drop_is_open) return;
+    api_log(core, API_LOG_WARN, "Peer %p %s, frames dropped: %lu", peer->conn, event,
+            (unsigned long)peer->dropped);
+    peer->drop_is_open = 0;
+    peer->dropped = 0;
+}
+
 /* Поставить кадр в очередь пира. FALSE — пира нет или очередь полна. Владение
  * буфером переходит очереди: каждая удачная постановка держит свою ссылку.
  *
@@ -289,15 +314,10 @@ static uint8_t api_send_frame(api_private_t *core, api_peer_t *peer,
         slot = &(*slot)->next;
         queued++;
     }
-    if((queued == 0) && peer->dropped_in_row) {
-        api_log(core, API_LOG_WARN, "Peer %p reads again, frames dropped: %lu", peer->conn,
-                (unsigned long)peer->dropped_in_row);
-        peer->dropped_in_row = 0;
-    }
+    if(queued == 0) api_log_drops_end(core, peer, "reads again");
     if(queued >= API_TX_QUEUE_MAX) {
         if(droppable) {
-            if(peer->dropped_in_row++ == 0)
-                api_log(core, API_LOG_WARN, "Peer %p tx queue full, frames are being dropped", peer->conn);
+            api_log_drop(core, peer);
             api_frame_release(frame);
             return HDL_FALSE;
         }
@@ -317,6 +337,7 @@ static uint8_t api_send_frame(api_private_t *core, api_peer_t *peer,
             return HDL_FALSE;
         }
         api_frame_t *victim = *evict;
+        api_log_drop(core, peer);
         *evict = victim->next;
         api_frame_release(victim);
         /* Хвост мог сдвинуться — ищем заново. */
@@ -727,6 +748,7 @@ static void api_peer_close(api_private_t *core, const void *conn) {
     api_lock(core);
     api_peer_t *peer = api_peer_find(core, conn);
     if(peer != NULL) {
+        api_log_drops_end(core, peer, "closed");
         peer->closed = 1;
         linked_list_unlink(linked_list_item(peer));
         linked_list_insert_last(&core->dead_peers, linked_list_item(peer));

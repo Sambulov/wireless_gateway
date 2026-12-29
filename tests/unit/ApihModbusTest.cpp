@@ -347,5 +347,5 @@ TEST(ApihModbus, BrokenReplyIsLoggedWithItsBytes) {
 
 TEST(ApihModbus, RejectedRequestIsLogged) {
     client_request(api, conn, 1, "{\"ADR\":1}");
-    STRCMP_EQUAL("W uart1: запрос отклонён: неверный ARG\n", system_stub_log_text());
+    STRCMP_EQUAL("W uart1: запрос отклонён: неверный ARG, до этого пропущено 0\n", system_stub_log_text());
 }

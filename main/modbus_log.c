@@ -15,13 +15,35 @@ static uint32_t now_ms(void) {
     return platform_ticks_to_ms(platform_tick());
 }
 
+static modbus_log_device_t *device_of(modbus_log_t *log, uint8_t address) {
+    modbus_log_device_t *free_place = NULL;
+    uint32_t i;
+
+    for (i = 0; i < MODBUS_LOG_DEVICES; i++) {
+        if (log->devices[i].used && log->devices[i].address == address)
+            return &log->devices[i];
+        if (!free_place && !log->devices[i].used)
+            free_place = &log->devices[i];
+    }
+    for (i = 0; !free_place && i < MODBUS_LOG_DEVICES; i++) {
+        if (!log->devices[i].failures_in_row)
+            free_place = &log->devices[i];
+    }
+    if (!free_place)
+        free_place = &log->devices[address % MODBUS_LOG_DEVICES];
+    memset(free_place, 0, sizeof(*free_place));
+    free_place->used = 1;
+    free_place->address = address;
+    return free_place;
+}
+
 static void report(modbus_log_t *log, modbus_fault_t fault, const char *fmt, ...) {
     char text[200];
     char repeats[48] = "";
     uint32_t skipped;
     va_list args;
 
-    if (!log_limit_pass(&log->limits[fault], now_ms(), &skipped))
+    if (!log_limit_pass(&log->device->limits[fault], now_ms(), &skipped))
         return;
     va_start(args, fmt);
     vsnprintf(text, sizeof(text), fmt, args);
@@ -85,6 +107,9 @@ static uint8_t is_reply_to_request(const modbus_log_t *log, const modbus_frame_t
 }
 
 static uint8_t is_sent_by_device(const modbus_log_t *log, const modbus_frame_t *reply) {
+    if (reply->ucLengthCode != ModbusGatewayPathUnavailable
+        && reply->ucLengthCode != ModbusGatewayTargetDeviceFailedtoRespond)
+        return 1;
     return log->received >= EXCEPTION_FRAME_LEN
            && (log->head[1] & MODBUS_ERROR_FLAG)
            && log->head[2] == reply->ucLengthCode;
@@ -162,6 +187,7 @@ void modbus_log_request(modbus_log_t *log, const modbus_frame_t *request, uint16
     start_period_if_due(log);
     log->period_requests++;
     log->address = request->ucAddr;
+    log->device = device_of(log, request->ucAddr);
     log->function = request->ucFunc;
     log->register_address = request->usRegAddr;
     log->register_count = request->usRegValueCount;
@@ -187,17 +213,24 @@ void modbus_log_result(modbus_log_t *log, const modbus_frame_t *reply) {
     uint32_t skipped;
 
     log->active = 0;
+    if (!log->device)
+        return;
     if (report_fault(log, reply)) {
         log->period_failures++;
-        log->failures_in_row++;
+        log->device->failures_in_row++;
         return;
     }
-    if (log->failures_in_row && log_limit_pass(&log->recovery_limit, now_ms(), &skipped))
+    if (log->device->failures_in_row
+        && log_limit_pass(&log->device->recovery_limit, now_ms(), &skipped))
         platform_log_i(LOG_TAG, "uart%d: прибор %u снова отвечает, перед этим ошибок подряд %lu",
-                       log->port, log->address, (unsigned long)log->failures_in_row);
-    log->failures_in_row = 0;
+                       log->port, log->address, (unsigned long)log->device->failures_in_row);
+    log->device->failures_in_row = 0;
 }
 
 void modbus_log_rejected(modbus_log_t *log, const char *reason) {
-    report(log, MODBUS_FAULT_REJECTED_REQUEST, "запрос отклонён: %s", reason);
+    uint32_t skipped;
+
+    if (log_limit_pass(&log->rejected_limit, now_ms(), &skipped))
+        platform_log_w(LOG_TAG, "uart%d: запрос отклонён: %s, до этого пропущено %lu", log->port,
+                       reason, (unsigned long)skipped);
 }
