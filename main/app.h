@@ -191,6 +191,8 @@ void net_save_config(const app_context_t *app);
 #define ESP_WS_API_SYS_WIFI_AP       "wifi.ap"
 #define ESP_WS_API_SYS_INFO          "sys.info"
 #define ESP_WS_API_SYS_REBOOT        "sys.reboot"
+#define ESP_WS_API_SYS_TASKS         "sys.tasks"
+#define ESP_WS_API_SYS_LOG           "sys.log"
 #define ESP_WS_API_SYS_FILES         "sys.files"
 #define ESP_WS_API_SYS_FILE_WRITE    "sys.file.write"
 #define ESP_WS_API_SYS_FILE_DELETE   "sys.file.delete"

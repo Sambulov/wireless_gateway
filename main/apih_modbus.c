@@ -12,6 +12,7 @@
 #include "api.h"
 #include "platform.h"
 #include "ModBusHelpers.h"
+#include "modbus_log.h"
 
 #define MB_PAYLOAD_SIZE    255
 #define MB_DEFAULT_AWT_MS  500
@@ -48,6 +49,7 @@ typedef struct {
     mb_call_ctx_t     *tail;
     uint8_t            queue_len;
     mb_call_ctx_t     *active;       /* чья транзакция сейчас на линии */
+    modbus_log_t       log;
 } modbus_worker_t;
 
 /* сколько запросов порт держит в очереди: каждый — контекст в куче, копить их
@@ -98,6 +100,8 @@ static void mb_on_complete(modbus_frame_t *frame, modbus_t *mb, void *ctx) {
 
     if (c->worker && c->worker->active == c)
         c->worker->active = NULL;
+    if (c->worker)
+        modbus_log_result(&c->worker->log, frame);
 
     if (c->call) {
         send_mb_frame(c->call, frame, &c->req);
@@ -164,6 +168,7 @@ static uint8_t mb_worker_start(modbus_worker_t *w) {
          * запрос снимаем с отказом, иначе он навсегда занял бы голову очереди, а
          * линию — следующему. Контекст освободит обработчик по done. */
         mb_queue_pop(w);
+        modbus_log_rejected(&w->log, "код функции не поддерживается");
         if (c->call) send_mb_error(c->call, MB_ERR_START);
         c->done = 1;
     }
@@ -173,6 +178,7 @@ static uint8_t mb_worker_start(modbus_worker_t *w) {
     /* Таймаут транзакции считается от её начала: пока вызов ждал линию, его
      * время не должно сгорать (иначе последний в очереди не успевает). */
     c->deadline = platform_tick() + platform_ms_to_ticks(c->awt_ms + 500);
+    modbus_log_request(&w->log, &c->req, c->awt_ms);
     /* Кадр уходит в линию сразу, не дожидаясь следующего такта. */
     modbus_work(&w->mb);
     return 1;
@@ -183,6 +189,7 @@ static void mb_rx_handler(void *trigger, void *sender, void *context) {
     modbus_worker_t *w = (modbus_worker_t *)context;
     gw_uart_event_data_t *ev = (gw_uart_event_data_t *)trigger;
     if (w && ev && ev->buf && ev->size) {
+        modbus_log_received(&w->log, ev->buf, ev->size, ev->b_end);
         modbus_receive_data(&w->mb, ev->buf, (uint16_t)ev->size, ev->b_end);
     }
 }
@@ -407,12 +414,13 @@ static uint8_t mb_api_handler(void *call, void **context, uint8_t *data, uint32_
         }
 
         if (!mb_call_parse(c, data, data_len)) {
+            modbus_log_rejected(&c->worker->log, "неверный ARG");
             *context = c->worker;
             free(c);
             return 0;
         }
         if (c->worker->queue_len >= MB_QUEUE_MAX) {
-            platform_log_w(TAG, "modbus порт %d: очередь полна (%d)\n", c->worker->port_no, MB_QUEUE_MAX);
+            modbus_log_rejected(&c->worker->log, "очередь порта полна");
             send_mb_error(call, MB_ERR_BUSY);
             *context = c->worker;
             free(c);
@@ -446,7 +454,7 @@ static uint8_t mb_api_handler(void *call, void **context, uint8_t *data, uint32_
             return 0;
         }
         if ((int32_t)(platform_tick() - c->deadline) >= 0) {
-            platform_log_w(TAG, "modbus: прибор не ответил на порту %d\n", w->port_no);
+            modbus_log_result(&w->log, NULL);
             modbus_reset(&w->mb);
             w->active = NULL;
             if (c->call) send_mb_error(c->call, MB_ERR_TIMEOUT);
@@ -482,6 +490,7 @@ esp_err_t ws_modbus_run(app_context_t *app) {
         modbus_worker_t *w = &mb_workers[i];
         w->app_uart = &app->uart.port[hw];
         w->port_no  = hw;
+        modbus_log_init(&w->log, hw);
 
         modbus_config_t cfg = {
             .pxIface             = &mb_iface,

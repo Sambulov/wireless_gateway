@@ -14,6 +14,7 @@
  * одного порта доставлялся подписчику другого. */
 
 #define UART_RX_PUMP_CHUNK 128
+#define UART_RX_PUMP_ECHO_MAX 256
 
 typedef struct {
     /* Прочитать до size байт без ожидания. <= 0 — читать нечего. */
@@ -25,6 +26,7 @@ typedef struct {
     uint32_t (*echo_skip)(void *ctx, uint32_t size);
     /* Эхо порта: вернуть принятое в линию. NULL — эха нет. */
     void     (*echo_write)(void *ctx, const uint8_t *buf, uint32_t size);
+    uint8_t  (*echo_only_after_frame_end)(void *ctx);
     /* Кусок подписчику. Буфер живёт только до возврата. Обязателен, как и read. */
     void     (*deliver)(void *ctx, const uint8_t *buf, uint32_t size,
                         uint8_t b_end, uint32_t gap_us);
@@ -36,6 +38,8 @@ typedef struct {
     const uart_rx_pump_ops_t *ops;
     void *ctx;
     uint8_t buf[UART_RX_PUMP_CHUNK];
+    uint8_t held_echo[UART_RX_PUMP_ECHO_MAX];
+    uint32_t held_echo_len;
 } uart_rx_pump_t;
 
 void uart_rx_pump_init(uart_rx_pump_t *p, const uart_rx_pump_ops_t *ops, void *ctx);

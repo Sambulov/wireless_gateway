@@ -15,7 +15,6 @@
 
 #include "apih_sys_internal.h"
 
-#define GW_LOG_MODULE GW_LOG_API
 #include "gw_log.h"
 
 /* Путь с базовым префиксом монтирования ("/lfs/maps/x.jsonc") нужен и листингу, и

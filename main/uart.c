@@ -8,9 +8,9 @@
 #include "app.h"
 #include "uart.h"
 #include "uart_pins.h"
+#include "hal/uart_ll.h"
 #include "uart_rx_pump.h"
 
-#define GW_LOG_MODULE GW_LOG_UART
 #include "gw_log.h"
 
 typedef struct {
@@ -46,6 +46,9 @@ ASSERRT_STRUCTURE_CAST(gw_uart_private_t, gw_uart_t, GW_UART_PRIVATE_SIZE, "uart
  * Счётчики — на порт и через атомарные операции: пишет задача API, читает
  * задача приёма. */
 #define UART_ECHO_GIVE_UP_US   50000
+
+#define UART_RX_FULL_THRESHOLD 32
+#define UART_EVENT_QUEUE_LEN   40
 
 static volatile uint32_t uart_echo_pending[3];
 static volatile int64_t  uart_echo_deadline_us[3];
@@ -147,6 +150,10 @@ static void uart_pump_echo_write(void *ctx, const uint8_t *buf, uint32_t size) {
         uart_write_bytes(uart->port, buf, size);
 }
 
+static uint8_t uart_pump_echo_only_after_frame_end(void *ctx) {
+    return ((gw_uart_private_t *)ctx)->mode != (uint8_t)GW_UART_MODE_UART;
+}
+
 static void uart_pump_deliver(void *ctx, const uint8_t *buf, uint32_t size,
                               uint8_t b_end, uint32_t gap_us) {
     gw_uart_private_t *uart = (gw_uart_private_t *)ctx;
@@ -161,10 +168,44 @@ static const uart_rx_pump_ops_t uart_pump_ops = {
     .gap_take   = uart_pump_gap,
     .echo_skip  = uart_pump_echo_skip,
     .echo_write = uart_pump_echo_write,
+    .echo_only_after_frame_end = uart_pump_echo_only_after_frame_end,
     .deliver    = uart_pump_deliver,
 };
 
 static uart_rx_pump_t uart_pump[3];
+
+typedef enum {
+    LINE_ERROR_OVERFLOW,
+    LINE_ERROR_BREAK,
+    LINE_ERROR_PARITY,
+    LINE_ERROR_FRAME,
+    LINE_ERROR_COUNT,
+} line_error_t;
+
+static uint32_t line_errors[3][LINE_ERROR_COUNT];
+
+static void count_line_error(int port, line_error_t error) {
+    __atomic_add_fetch(&line_errors[port][error], 1, __ATOMIC_RELAXED);
+}
+
+void gw_uart_log_line_errors(void) {
+    static const char *const text[LINE_ERROR_COUNT] = {
+        [LINE_ERROR_OVERFLOW] = "переполнение приёма, часть принятого потеряна",
+        [LINE_ERROR_BREAK]    = "линия долго в нуле (обрыв, замыкание или перепутаны A и B)",
+        [LINE_ERROR_PARITY]   = "ошибка чётности (помеха или другая чётность у прибора)",
+        [LINE_ERROR_FRAME]    = "ошибка кадра (помеха или другая скорость у прибора)",
+    };
+    int port;
+    int error;
+
+    for (port = 0; port < 3; port++) {
+        for (error = 0; error < LINE_ERROR_COUNT; error++) {
+            uint32_t count = __atomic_exchange_n(&line_errors[port][error], 0, __ATOMIC_RELAXED);
+            if (count)
+                ESP_LOGW("uart", "uart%d: %s, раз: %lu", port, text[error], (unsigned long)count);
+        }
+    }
+}
 
 static void uart_event_task(void *pvParameters) {
     uart_event_t event;
@@ -182,31 +223,20 @@ static void uart_event_task(void *pvParameters) {
             break;
         }
         /* Переполнение приёма: кольцо драйвера уже потеряло байты, но что в нём
-         * лежит — отдавать надо (uart_flush_input выбросил бы и это). Пишем не
-         * на каждое событие: консоль синхронная (115200), печать тормозит задачу
-         * приёма и усиливает переполнение. Считаем и пишем раз в секунду. */
+         * лежит — отдавать надо (uart_flush_input выбросил бы и это). */
         case UART_FIFO_OVF:
-        case UART_BUFFER_FULL: {
-            static uint32_t ovf_count[3];
-            static uint32_t ovf_ms[3];
-            uint8_t  p = (uint8_t)uart->port;
-            uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        case UART_BUFFER_FULL:
             uart->rx_lost = 1;          /* потерю отдадим клиенту меткой */
-            ovf_count[p]++;
-            if ((now - ovf_ms[p]) >= 1000) {
-                ESP_LOGW(TAG, "UART%d: переполнение приёма (событий %lu за %lu мс): часть принятого потеряна",
-                         (int)uart->port, (unsigned long)ovf_count[p],
-                         (unsigned long)(now - ovf_ms[p]));
-                ovf_count[p] = 0;
-                ovf_ms[p] = now;
-            }
+            count_line_error(uart->port, LINE_ERROR_OVERFLOW);
             break;
-        }
         case UART_BREAK:
+            count_line_error(uart->port, LINE_ERROR_BREAK);
             break;
         case UART_PARITY_ERR:
+            count_line_error(uart->port, LINE_ERROR_PARITY);
             break;
         case UART_FRAME_ERR:
+            count_line_error(uart->port, LINE_ERROR_FRAME);
             break;
         default:
             LOGI(TAG, "uart event type: %d", event.type);
@@ -258,7 +288,6 @@ static uart_mode_t uart_mode_idf(gw_uart_mode_t mode) {
                                                     : UART_MODE_UART;
 }
 
-#if GW_LOG_MODULE
 static const char *uart_mode_name(gw_uart_mode_t mode) {
     switch (mode) {
         case GW_UART_MODE_RS485_HALF_DUPLEX: return "полудуплекс";
@@ -267,7 +296,6 @@ static const char *uart_mode_name(gw_uart_mode_t mode) {
         default:                             return "UART";
     }
 }
-#endif
 
 uint8_t gw_uart_set(void *desc, const gw_uart_config_t *cnf) {
     gw_uart_private_t *uart = (gw_uart_private_t *) desc;
@@ -395,13 +423,19 @@ uint8_t gw_uart_init(void *desc, gw_uart_port_t port, uint32_t buffer_size) {
         gpio_pullup_en((gpio_num_t)rxp);
     /* Приём и передача — РАЗНЫЕ кольца: размер приёма задаёт вызывающий (наш
      * накопитель кадра), размер передачи фиксирован (см. uart.h). */
-    result = result && (uart_driver_install(port, buffer_size, GW_UART_TX_RING, 10,
+    result = result && (uart_driver_install(port, buffer_size, GW_UART_TX_RING,
+                                            UART_EVENT_QUEUE_LEN,
                                             &uart->uart_queue, 0) == ESP_OK);
     result = result && (uart_set_mode(uart->port, uart_mode_idf((gw_uart_mode_t)uart->mode)) == ESP_OK);
     /* Порог «линия молчит» — таймаут приёма драйвера: по нему приходит признак
      * конца кадра (см. gw_uart_event_data_t::b_end). */
     result = result && (uart_set_rx_timeout(uart->port,
                         uart_idle_symbols(uart_idle_chars[uart->port])) == ESP_OK);
+    result = result && (uart_set_rx_full_threshold(uart->port, UART_RX_FULL_THRESHOLD) == ESP_OK);
+    if (result)
+        uart_set_always_rx_timeout(uart->port, true);
+    if (result)
+        uart_enable_intr_mask(uart->port, UART_INTR_FRAM_ERR);
     /* Стек задачи приёма: она только копирует принятое в кольцо сервиса и
      * поднимает событие — 3072 хватает с запасом.
      *

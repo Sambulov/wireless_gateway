@@ -12,7 +12,6 @@
 #include "app.h"
 #include "fs_path.h"
 
-#define GW_LOG_MODULE GW_LOG_HTTP
 #include "gw_log.h"
 
 #define FILE_PATH_MAX  256
@@ -138,9 +137,8 @@ static esp_err_t common_http_handler(httpd_req_t *req)
 
 /* Вшитая страница конфигурации живёт в образе приложения (gzip), поэтому
  * форматирование файловой системы её не уносит — именно она позволяет вернуть
- * файлы обратно. Регистрируется только в объекте точки доступа (main/app.c), и
- * там должна стоять раньше общего обработчика файлов, иначе тот станет искать
- * файл с именем "config" в файловой системе. */
+ * файлы обратно. Регистрироваться должна раньше общего обработчика файлов, иначе
+ * тот станет искать файл с именем "config" в файловой системе. */
 static esp_err_t config_page_handler(httpd_req_t *req)
 {
     extern const uint8_t config_page_gz_start[] asm("_binary_config_page_html_gz_start");
@@ -184,8 +182,6 @@ httpd_uri_t modbus_alias = {
     .is_websocket = false
 };
 
-/* Вшитая страница конфигурации: /config и /config.html. Её отдаёт только объект
- * точки доступа (main/app.c). */
 httpd_uri_t config_page = {
     .uri       = "/config",
     .method    = HTTP_GET,

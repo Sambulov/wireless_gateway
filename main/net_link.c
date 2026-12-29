@@ -18,7 +18,6 @@
 #include "connection.h"
 #include "net_internal.h"
 
-#define GW_LOG_MODULE GW_LOG_LINK
 #include "gw_log.h"
 
 /* ── Записи о клиентах точки доступа ─────────────────────────────────────────

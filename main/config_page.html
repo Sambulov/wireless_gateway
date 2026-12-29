@@ -216,6 +216,15 @@
         </div>
     </div>
 
+    <div class="card">
+        <h2>Загрузка процессора <small id="cpu-cores">—</small></h2>
+        <table>
+            <thead><tr><th>Задача</th><th>Приоритет</th><th>Загрузка</th><th>Запас стека</th></tr></thead>
+            <tbody id="cpu-tasks"></tbody>
+        </table>
+        <div class="hint" id="cpu-age"></div>
+    </div>
+
     <!-- Подключение: сеть, к которой подключается сам шлюз, и её текущее состояние -->
     <div class="card">
         <h2>Подключение <small>режим станции (STA)</small></h2>
@@ -433,7 +442,7 @@
 <script>
 const WS_PORT = 81;                         // CONFIG_WEB_SOCKET_SERVER_PORT
 /* Имена FID вместо кодов: подсистема.действие. */
-const FID = { STA:'wifi.sta', AP:'wifi.ap', INFO:'sys.info', REBOOT:'sys.reboot',
+const FID = { STA:'wifi.sta', AP:'wifi.ap', INFO:'sys.info', TASKS:'sys.tasks', REBOOT:'sys.reboot',
               FILES:'sys.files', NET:'sys.net', MAC:'wifi.mac', SCAN:'wifi.scan',
               FILE_WRITE:'sys.file.write', FILE_DELETE:'sys.file.delete',
               FILE_RENAME:'sys.file.rename', FILE_MKDIR:'sys.file.mkdir',
@@ -590,6 +599,7 @@ function connect() {
 
 function handleData(fid, arg) {
     if (fid === FID.INFO)   return renderInfo(arg);
+    if (fid === FID.TASKS)  return renderTasks(arg);
     if (fid === FID.FILES)  return renderFiles(arg);
     if (fid === FID.AP)     return renderAp(arg);
     if (fid === FID.STA)    return renderSta(arg);
@@ -629,6 +639,7 @@ function request(fid, arg, timeout_ms = 15000) {
 
 function refreshAll() {
     send(FID.INFO);
+    send(FID.TASKS);
     refreshFiles();
     send(FID.STA);
     send(FID.AP);
@@ -675,6 +686,31 @@ function renderInfo(i) {
     updateFsBar(i.FS_USED, i.FS_TOTAL);
     if (!$('sta-ssid').value && i.STA_SSID) $('sta-ssid').value = i.STA_SSID;
     if (!$('ap-ssid').value && i.AP_SSID) $('ap-ssid').value = i.AP_SSID;
+}
+
+function fmtPermille(v) {
+    return (v / 10).toFixed(1).replace('.', ',') + ' %';
+}
+
+function renderTasks(r) {
+    if (!Array.isArray(r.TASKS)) return;
+    const tasks = [...r.TASKS].sort((a, b) => b.LOAD - a.LOAD);
+    const rows = tasks.map(t => {
+        const row = document.createElement('tr');
+        for (const text of [t.NAME, t.PRIO, fmtPermille(t.LOAD), t.STACK + ' Б'])
+            row.appendChild(document.createElement('td')).textContent = text;
+        return row;
+    });
+    $('cpu-tasks').replaceChildren(...rows);
+
+    const cores = [0, 1].flatMap(core => {
+        const idle = tasks.find(t => t.NAME === 'IDLE' + core);
+        return idle ? [`ядро ${core}: ${fmtPermille(1000 - idle.LOAD)}`] : [];
+    });
+    $('cpu-cores').textContent = cores.join(', ') || '—';
+    $('cpu-age').textContent = tasks.length
+        ? `Проценты — от одного ядра, замеру ${Math.round(r.AGE_MS / 1000)} с`
+        : 'Замера ещё не было';
 }
 
 /* Пишем текст только в существующие элементы: часть полей из разметки убрана
@@ -1941,6 +1977,7 @@ function describe(resp, sta) {
 updateToolbar();
 connect();
 setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN && !rebootPending) send(FID.INFO); }, 2000);
+setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN && !rebootPending) send(FID.TASKS); }, 5000);
 </script>
 </body>
 </html>

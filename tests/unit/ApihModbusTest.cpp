@@ -316,3 +316,36 @@ TEST(ApihModbus, ReplyCarriesTheRequestedRegisterAddress) {
     STRCMP_CONTAINS("\"RC\":2", ws_transport_stub_last_sent(conn));
     STRCMP_CONTAINS("\"RD\":[7,8]", ws_transport_stub_last_sent(conn));
 }
+
+TEST(ApihModbus, SilentDeviceIsLogged) {
+    client_request(api, conn, 1, "{\"ADR\":1,\"FN\":3,\"RA\":7,\"RVC\":1,\"AWT\":300}");
+    system_stub_advance_time(400);
+    api_worker(api);
+    STRCMP_EQUAL("W uart1: прибор 1 молчит 300 мс, FN3, регистр 7\n", system_stub_log_text());
+}
+
+TEST(ApihModbus, GoodExchangeIsNotLogged) {
+    static const uint8_t resp[] = { 0x01, 0x03, 0x02, 0x00, 0x2A, 0x39, 0x9B };
+    client_request(api, conn, 1, "{\"ADR\":1,\"FN\":3,\"RA\":0,\"RVC\":1}");
+    gw_uart_stub_receive(line, resp, sizeof(resp), 1);
+    system_stub_advance_time(10);
+    api_worker(api);
+    STRCMP_EQUAL("", system_stub_log_text());
+}
+
+TEST(ApihModbus, BrokenReplyIsLoggedWithItsBytes) {
+    static const uint8_t resp[] = { 0x01, 0x03, 0x02, 0x00, 0x2A, 0x39, 0x9C };
+    client_request(api, conn, 1, "{\"ADR\":1,\"FN\":3,\"RA\":0,\"RVC\":1,\"AWT\":300}");
+    gw_uart_stub_receive(line, resp, sizeof(resp), 1);
+    system_stub_advance_time(10);
+    api_worker(api);
+    system_stub_advance_time(400);
+    api_worker(api);
+    STRCMP_EQUAL("W uart1: ответ прибора 1 не сошлась CRC, FN3, принято 7 Б: 01 03 02 00 2A 39 9C\n",
+                 system_stub_log_text());
+}
+
+TEST(ApihModbus, RejectedRequestIsLogged) {
+    client_request(api, conn, 1, "{\"ADR\":1}");
+    STRCMP_EQUAL("W uart1: запрос отклонён: неверный ARG, до этого пропущено 0\n", system_stub_log_text());
+}

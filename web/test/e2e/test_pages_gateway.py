@@ -2,7 +2,7 @@
 ?gw= с того же хоста или loopback, без него — порт 81 прибора."""
 import pytest
 
-PAGES = ["modbus.html", "innovert.html", "innovert_isd.html", "suto_s111.html"]
+PAGES = ["modbus.html", "innovert.html", "innovert_isd.html", "suto_s111.html", "log.html"]
 
 
 async def ws_url_of(page, url):

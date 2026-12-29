@@ -100,6 +100,7 @@ void gw_uart_on_receive_subscribe(void *desc, delegate_t *delegate);
 
 void gw_uart_set_echo(void *desc, uint8_t enabled);
 uint8_t gw_uart_get_echo(void *desc);
+void gw_uart_log_line_errors(void);
 
 /* 1 — с прошлого вызова драйвер терял принятое (переполнение приёма). */
 uint8_t gw_uart_take_rx_loss(void *desc);

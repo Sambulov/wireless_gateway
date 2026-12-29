@@ -35,7 +35,6 @@
 
 #include "apih_sys_internal.h"
 
-#define GW_LOG_MODULE GW_LOG_API
 #include "gw_log.h"
 
 /* Ответ должен уйти раньше, чем перезагрузка оборвёт соединение. */

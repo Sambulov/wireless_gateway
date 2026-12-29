@@ -1,5 +1,5 @@
 idf_component_register(SRCS "apih_modbus.c" "apih_uart.c"
-                            "apih_sys.c" "apih_sys_common.c" "apih_wifi.c" "apih_device.c" "apih_files.c" "apih_fw.c"
+                            "apih_sys.c" "apih_sys_common.c" "apih_wifi.c" "apih_device.c" "apih_files.c" "apih_fw.c" "apih_tasks.c" "cpu_load.c" "apih_log.c" "log_buffer.c" "logger.c" "log_limit.c" "modbus_log.c" "health_log.c"
                             "connection.c" "net_wifi.c" "net_scan.c" "net_link.c"
                             "uart.c" "uart_rx_pump.c" "uart_pins_${IDF_TARGET}.c" "nvs_config.c" "web_file_server.c" "web_iface_policy.c" "ws_transport.c" "ws_msg.c" "ws_out.c" "app.c" "web_server.c" "web_httpd.c" "file_system_helpers.c" "fs_path.c"
                     REQUIRES api transport platform

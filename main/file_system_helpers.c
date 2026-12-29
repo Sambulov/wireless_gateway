@@ -15,7 +15,6 @@
 #include "app.h"
 #include "fs_store.h"
 
-#define GW_LOG_MODULE GW_LOG_FS
 #include "gw_log.h"
 
 

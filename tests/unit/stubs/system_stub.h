@@ -10,6 +10,7 @@
  * «система» и «платформа» — один и тот же стаб, как в прошивке (main/app.c
  * собирает api_system_t из platform.h). */
 #include "api.h"
+#include "platform.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,6 +34,9 @@ void     system_stub_advance_time(uint32_t delta_ms);
 int      system_stub_task_created_count(void);
 uint32_t system_stub_log_i_count(void);
 uint32_t system_stub_log_w_count(void);
+const char *system_stub_log_text(void);
+void     system_stub_log_clear(void);
+void     system_stub_set_restart(const platform_restart_t *restart);
 /* Сколько раз ядро (или сервис) брало мьютекс через стаб: проверка «ядро не
  * работает без мьютекса» опирается на этот счётчик. */
 uint32_t system_stub_mutex_takes(void);
@@ -55,10 +59,12 @@ uint32_t system_stub_queue_count(void *queue);
 const api_system_t *system_stub_api_system(void);
 /* Сколько миллисекунд кто-то просил подождать (суммарно с последнего сброса) */
 uint32_t system_stub_last_delay(void);
+void     system_stub_set_current_task(const void *task);
 /* Сколько раз кто-то просил перезагрузить прибор (esp_restart из esp_system.h:
  * служба прошивки перезагружается в принятый образ). Перезагрузки не
  * происходит — считается вызов. */
 uint32_t system_stub_restart_count(void);
+void     system_stub_set_tasks(const platform_task_info_t *tasks, uint32_t count, uint32_t time_us);
 
 #ifdef __cplusplus
 }

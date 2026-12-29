@@ -2,8 +2,12 @@
  * порождённые ими транспорты, ядра API и сервисы. */
 
 #include "app.h"
+#include "cpu_load.h"
+#include "logger.h"
+#include "health_log.h"
 #include "platform.h"
 #include "driver/gpio.h"
+#include "esp_timer.h"
 #include "web_httpd.h"
 #include "net_iface.h"
 
@@ -12,7 +16,6 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#define GW_LOG_MODULE GW_LOG_APP
 #include "gw_log.h"
 
 /* ── Система для ядра API ───────────────────────────────────────────────────
@@ -44,9 +47,8 @@ static void app_system_mutex_give(void *context, void *mutex)
 }
 
 /* Журнал ядра: строка уже собрана ядром, varargs раскладываем здесь. Уровни —
- * API_LOG_* (api.h), а не уровни ESP-IDF: ядро про него не знает. Информационные
- * строки ядра идут под тем же переключателем, что и логи служб (в обычной работе
- * их 50+ на старте); предупреждения и ошибки — всегда. */
+ * API_LOG_* (api.h), а не уровни ESP-IDF: ядро про него не знает. Правила те же,
+ * что у LOGI и LOGD (gw_log.h). */
 static void app_system_log(void *context, int level, const char *tag, const char *fmt, ...)
 {
     (void)context;
@@ -59,17 +61,12 @@ static void app_system_log(void *context, int level, const char *tag, const char
         platform_log_w(tag, "%s", buf);
         return;
     }
-#if GW_LOG_API
     char buf[160];
     va_list args;
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    if (level >= API_LOG_INFO)
-        platform_log_i(tag, "%s", buf);
-    else
-        platform_log_d(tag, "%s", buf);
-#endif
+    platform_log_only_to_sink(level < API_LOG_INFO ? 'D' : 'I', tag, "%s", buf);
 }
 
 /* Время ядру нужно в миллисекундах (ARG.RDL и период такта), а тик платформы —
@@ -108,22 +105,43 @@ static void api_worker_task(void *param)
     }
 }
 
+#define SERVICE_TASK_PRIO       7
+#define SERVICE_TASK_STACK      3072
+#define SERVICE_TASK_PERIOD_MS  5000
+
+static void service_log_status(void)
+{
+    LOGI("service", "uptime %llu s, heap free %lu, min %lu",
+         (unsigned long long)(esp_timer_get_time() / 1000000),
+         (unsigned long)esp_get_free_heap_size(),
+         (unsigned long)esp_get_minimum_free_heap_size());
+}
+
+static void service_task(void *param)
+{
+    (void)param;
+
+    for (;;) {
+        cpu_load_sample();
+        service_log_status();
+        health_log_low_stacks();
+        gw_uart_log_line_errors();
+        platform_delay_ms(SERVICE_TASK_PERIOD_MS);
+    }
+}
+
 /* ── Что оказано интерфейсу ────────────────────────────────────────────────
  *
  * Набор путей у объектов всех интерфейсов один. Прошивки по HTTP нет: маршрута
  * /update нет ни в одном объекте, его заменила служба sys.fw.* (apih_fw.c) на
- * AP-ядре. Вшитая страница конфигурации (/config, /config.html) в объекте
- * станции не регистрируется вовсе: маршрута там нет, запрос попадает в общий
- * обработчик файлов, то есть означает обычный путь файловой системы.
+ * AP-ядре.
  *
  * Порядок важен: частные пути — до общего обработчика-ловушки, иначе он
  * ответил бы за них. */
-static void register_pages(web_server_t *srv, uint8_t with_config_page) {
+static void register_pages(web_server_t *srv) {
     web_server_register_uri(srv, &modbus_alias);
-    if (with_config_page) {
-        web_server_register_uri(srv, &config_page);
-        web_server_register_uri(srv, &config_page_html);
-    }
+    web_server_register_uri(srv, &config_page);
+    web_server_register_uri(srv, &config_page_html);
     web_server_register_uri(srv, &file_server);
 }
 
@@ -133,8 +151,7 @@ static void register_pages(web_server_t *srv, uint8_t with_config_page) {
  * поэтому видны и /terminal/index.html), вшитая страница конфигурации и
  * псевдоним /modbus. Список собирается с файловой системы, а не из константы:
  * файлы можно менять файловым менеджером без перепрошивки. Это пользовательский
- * список, а не отладочный лог, поэтому печатается всегда — переключатель
- * GW_LOG_APP на него не распространяется. */
+ * список, а не отладочный лог, поэтому он печатается и в консоль. */
 static void log_html_files(const char *dir) {
     DIR *d;
     struct dirent *entry;
@@ -173,7 +190,9 @@ void app_main(void)
      * передаёт его обратно в каждый системный вызов. */
     app_api_system.context = &app_context;
 
-    LOGI(TAG, "App start");
+    platform_restart_init();
+    logger_init();
+    platform_log_copy_to(logger_write);
 
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -185,7 +204,7 @@ void app_main(void)
 #if CONFIG_WIFI_AP_ENABLE
     /* The default softAP secret is derived from the MAC, so it has to be
      * discoverable: printed here and shown on /config.html. */
-    LOGI(TAG, "SoftAP '%s' password '%s'",
+    platform_log_only_to_console("SoftAP '%s' password '%s'\n",
              app_context.ap_cnf.ap.ssid, app_context.ap_cnf.ap.password);
 #endif
 
@@ -257,12 +276,10 @@ void app_main(void)
         ESP_LOGE(TAG, "Веб-сервер станции не поднялся");
 
     LOGI(TAG, "Registering URI handlers");
-    /* Страницы и файлы — в объект каждого интерфейса (см. register_pages);
-     * вшитая страница конфигурации — только в объект точки доступа. */
-    register_pages(app_context.web_ap, 1);
-    register_pages(app_context.web_sta, 0);
+    register_pages(app_context.web_ap);
+    register_pages(app_context.web_sta);
 #ifdef CONFIG_QEMU_BUILD
-    register_pages(app_context.web_eth, 0);
+    register_pages(app_context.web_eth);
 #endif
     log_web_resources();
 
@@ -302,6 +319,8 @@ void app_main(void)
 
     LOGI(TAG, "Run");
 
+    cpu_load_init();
+
     /* Сервисы регистрируют свои FID на конкретных ядрах (app.api_ap/app.api_sta).
      * Если ядро не поднялось, регистрировать некуда — задачи сервисов не
      * запускаем: они крутились бы вхолостую, а FID никому не оказаны. */
@@ -311,13 +330,18 @@ void app_main(void)
             ESP_LOGE("app", "can't run ws_uart task: %s", esp_err_to_name(ret));
 
         if (ws_modbus_run(&app_context) != ESP_OK)
-            LOGI("app", "can't run ws_modbus tasks");
+            ESP_LOGE("app", "can't run ws_modbus tasks");
 
         if (api_sys_run(&app_context) != ESP_OK)
             ESP_LOGE("app", "can't run system api task");
     } else {
         ESP_LOGE(TAG, "API cores not started, services left down");
     }
+
+    health_log_restart_reason();
+    platform_task_create(service_task, "service", SERVICE_TASK_STACK, NULL,
+                         SERVICE_TASK_PRIO);
+    logger_start();
 
     uint32_t led_tick = 0;
     uint8_t led_state = 0;

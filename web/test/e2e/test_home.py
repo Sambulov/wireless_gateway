@@ -57,6 +57,37 @@ async def test_home_lists_real_pages(page, gw):
         await asyncio.wait_for(conn.closed, 2)
 
 
+async def titles_in(page, box):
+    return await page.eval_on_selector_all(f"{box} a.page b", "bs => bs.map(b => b.textContent)")
+
+
+async def test_system_pages_stand_apart_on_the_right(page, gw):
+    async def config_page(route):
+        await route.fulfill(status=200, body="ok")
+    gw.route("sys.files", sys_files)
+    await page.route("**/config", config_page)
+    await page.goto(gw.url())
+    await page.wait_for_function(STATE_DONE)
+    assert await titles_in(page, "#system") == ["Журнал прибора", "Настройки шлюза"]
+    assert await page.text_content("#system h2") == "Система"
+    assert set(await titles_in(page, "#pages")) == set(expected_pages()) - {"Журнал прибора"}
+    pages, system = [await page.locator(s).bounding_box() for s in ("#pages", "#system")]
+    assert system["x"] >= pages["x"] + pages["width"]
+
+
+async def test_no_system_section_without_its_pages(page, gw):
+    async def files(g, req):
+        await req.respond({"STA": "0x00000000", "FILES": [{"NAME": "modbus.html", "DIR": False}]})
+    async def missing(route):
+        await route.fulfill(status=404)
+    gw.route("sys.files", files)
+    await page.route("**/config", missing)
+    await page.goto(gw.url())
+    await page.wait_for_function(STATE_DONE)
+    assert len(await titles_in(page, "#pages")) == 1
+    assert not await page.is_visible("#system")
+
+
 async def test_home_link_opens_page(page, gw):
     gw.route("sys.files", sys_files)
     await page.goto(gw.url())
@@ -87,5 +118,5 @@ async def test_home_survives_fuzzed_listing(page, gw, seed):
     FuzzGateway(gw, seed=seed, noise=0.3, delay_max=0.05).install()
     await page.goto(gw.url())
     await page.wait_for_function(STATE_DONE, timeout=20000)
-    text = await page.inner_text("header") + await page.inner_text("#pages")
+    text = await page.inner_text("header") + await page.inner_text("main")
     assert not any(g in text for g in GARBAGE), text
