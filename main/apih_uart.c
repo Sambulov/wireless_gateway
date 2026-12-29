@@ -136,6 +136,17 @@ typedef struct {
  * гонка с тактом, который в тот же момент обрабатывает вызовы. Один отправитель
  * (такт) такой гонки не имеет. */
 
+#define UART_RX_READER_GONE_MS 1000
+
+static uint32_t uart_rx_read_tick[UART_PORTS];
+static uint8_t uart_rx_was_read[UART_PORTS];
+
+static uint8_t uart_rx_has_reader(uint8_t port) {
+    return uart_rx_was_read[port]
+           && (uint32_t)(platform_tick() - uart_rx_read_tick[port])
+                  < platform_ms_to_ticks(UART_RX_READER_GONE_MS);
+}
+
 static void uart_event_on_rx(void *event_trigger, void *sender, void *context) {
     (void)sender;
     uart_subscription_context_t *buf_desc = (uart_subscription_context_t *)context;
@@ -178,7 +189,7 @@ static void uart_event_on_rx(void *event_trigger, void *sender, void *context) {
     platform_mutex_give(buf_desc->lock);
 
     /* О потере пишем не чаще раза в секунду: иначе печать усиливает потери. */
-    if(taken < sz) {
+    if(taken < sz && uart_rx_has_reader(buf_desc->port)) {
         static uint32_t lost_ms[UART_PORTS];
         static uint32_t lost_bytes[UART_PORTS];
         lost_bytes[buf_desc->port] += (uint32_t)(sz - taken);
@@ -402,6 +413,9 @@ static uint8_t uart_rx_flush(uart_handler_ctx_t *hc)
 {
 	uart_subscription_context_t *ctx = &uart_context[hc->port];
 	const int port = hc->port;
+
+	uart_rx_read_tick[port] = platform_tick();
+	uart_rx_was_read[port] = 1;
 
 	/* Этот порт не дослал свой кадр — повторяем: данные из кольца уже забраны. */
 	if (uart_rx_pending[port]) {
@@ -847,6 +861,7 @@ void apih_uart_test_reset(void) {
                          uart_context[i].storage_size);
         uart_rx_frame_sent[i]  = 0;
         uart_rx_frame_tick[i]  = 0;
+        uart_rx_was_read[i]    = 0;
         uart_rx_pending[i]     = 0;
         uart_rx_pending_len[i] = 0;
         uart_rx_pending_tick[i] = 0;

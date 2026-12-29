@@ -149,6 +149,22 @@ TEST_GROUP(ApihUartEcho) {
     void teardown() { UART_TEARDOWN(); }
 };
 
+TEST(ApihUartRx, OverflowLoggedOnlyWhileSomebodyReads) {
+    static uint8_t fill[8192];
+    system_stub_advance_time(5000);
+    system_stub_log_clear();
+    for (int i = 0; i < 3; i++) {
+        apih_uart_test_deliver_rx(0, fill, sizeof(fill), 1);
+        system_stub_advance_time(1000);
+    }
+    CHECK(strstr(system_stub_log_text(), "кольцо полно") == NULL);
+
+    client_subscription(api, conn, ESP_WS_API_UART0_RAW_RX, 1);
+    worker_tick(api, 200);
+    apih_uart_test_deliver_rx(0, fill, sizeof(fill), 1);
+    STRCMP_CONTAINS("кольцо полно", system_stub_log_text());
+}
+
 /* ── CNF tests ────────────────────────────────────────────────────────── */
 
 TEST(ApihUartCnf, BaudRateSetOnPort1) {

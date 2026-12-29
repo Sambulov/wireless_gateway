@@ -244,7 +244,11 @@ void platform_log_w(const char *tag, const char *fmt, ...) {
 }
 
 void platform_log_only_to_sink(char level, const char *tag, const char *fmt, ...) {
-    (void)level; (void)tag; (void)fmt;
+    va_list args;
+    (void)tag;
+    va_start(args, fmt);
+    stub_log_append(level, fmt, args);
+    va_end(args);
 }
 
 uint32_t system_stub_log_i_count(void) { return stub_log_i_count; }
