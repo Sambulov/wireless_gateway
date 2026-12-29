@@ -26,6 +26,8 @@ struct FakePort {
     std::vector<uint8_t> ends;
     uint32_t echo_pending = 0;    /* сколько байт своего эха отбросить */
     uint8_t echo_on = 0;
+    uint8_t half_duplex = 0;
+    int echo_writes = 0;
     int reads = 0;
     /* Куда и сколько просили прочитать — чтение не должно выходить за буфер. */
     std::vector<const uint8_t *> read_bufs;
@@ -63,8 +65,11 @@ uint32_t fake_echo_skip(void *ctx, uint32_t size) {
 
 void fake_echo_write(void *ctx, const uint8_t *buf, uint32_t size) {
     FakePort *p = (FakePort *)ctx;
+    p->echo_writes++;
     if (p->echo_on) p->echoed.append((const char *)buf, size);
 }
+
+uint8_t fake_half_duplex(void *ctx) { return ((FakePort *)ctx)->half_duplex; }
 
 void fake_deliver(void *ctx, const uint8_t *buf, uint32_t size, uint8_t b_end, uint32_t) {
     FakePort *p = (FakePort *)ctx;
@@ -74,7 +79,7 @@ void fake_deliver(void *ctx, const uint8_t *buf, uint32_t size, uint8_t b_end, u
 }
 
 const uart_rx_pump_ops_t ops = {
-    fake_read, fake_gap, fake_echo_skip, fake_echo_write, fake_deliver,
+    fake_read, fake_gap, fake_echo_skip, fake_echo_write, fake_half_duplex, fake_deliver,
 };
 
 } // namespace
@@ -162,4 +167,62 @@ TEST(UartRxPump, PartialEchoSkipDoesNotShiftNextRead) {
         POINTERS_EQUAL(pa.buf, a.read_bufs[i]);
         CHECK(a.read_sizes[i] <= UART_RX_PUMP_CHUNK);
     }
+}
+
+static void receive(uart_rx_pump_t *pump, FakePort *port, const std::string &part, uint8_t b_end) {
+    port->line = part;
+    uart_rx_pump_run(pump, part.size(), b_end);
+}
+
+TEST(UartRxPump, HalfDuplexEchoWaitsForFrameEnd) {
+    a.echo_on = a.half_duplex = 1;
+    receive(&pa, &a, "first", 0);
+    receive(&pa, &a, "second", 0);
+    LONGS_EQUAL(0, a.echo_writes);
+    STRCMP_EQUAL("firstsecond", a.got.c_str());
+
+    receive(&pa, &a, "!", 1);
+    LONGS_EQUAL(1, a.echo_writes);
+    STRCMP_EQUAL("firstsecond!", a.echoed.c_str());
+
+    receive(&pa, &a, "next", 1);
+    LONGS_EQUAL(2, a.echo_writes);
+    STRCMP_EQUAL("firstsecond!next", a.echoed.c_str());
+}
+
+TEST(UartRxPump, HalfDuplexEchoReleasedByEndWithoutData) {
+    a.echo_on = a.half_duplex = 1;
+    receive(&pa, &a, "abc", 0);
+    receive(&pa, &a, "", 1);
+    STRCMP_EQUAL("abc", a.echoed.c_str());
+    receive(&pa, &a, "", 1);
+    LONGS_EQUAL(1, a.echo_writes);
+}
+
+TEST(UartRxPump, FullDuplexEchoGoesAtOnce) {
+    a.echo_on = 1;
+    receive(&pa, &a, "abc", 0);
+    STRCMP_EQUAL("abc", a.echoed.c_str());
+}
+
+TEST(UartRxPump, HeldEchoLimitedToItsBuffer) {
+    const std::string longest(UART_RX_PUMP_ECHO_MAX, 'x');
+    a.echo_on = b.echo_on = a.half_duplex = b.half_duplex = 1;
+    receive(&pa, &a, longest, 1);
+    CHECK(a.echoed == longest);
+
+    receive(&pb, &b, longest.substr(1), 0);
+    receive(&pb, &b, "yz", 1);
+    CHECK(b.echoed == longest.substr(1) + "y");
+    LONGS_EQUAL(UART_RX_PUMP_ECHO_MAX + 1, b.got.size());
+}
+
+TEST(UartRxPump, HeldEchoDroppedWhenModeBecomesFullDuplex) {
+    a.echo_on = a.half_duplex = 1;
+    receive(&pa, &a, "old", 0);
+    a.half_duplex = 0;
+    receive(&pa, &a, "new", 1);
+    a.half_duplex = 1;
+    receive(&pa, &a, "z", 1);
+    STRCMP_EQUAL("newz", a.echoed.c_str());
 }

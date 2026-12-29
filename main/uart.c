@@ -150,6 +150,10 @@ static void uart_pump_echo_write(void *ctx, const uint8_t *buf, uint32_t size) {
         uart_write_bytes(uart->port, buf, size);
 }
 
+static uint8_t uart_pump_echo_only_after_frame_end(void *ctx) {
+    return ((gw_uart_private_t *)ctx)->mode != (uint8_t)GW_UART_MODE_UART;
+}
+
 static void uart_pump_deliver(void *ctx, const uint8_t *buf, uint32_t size,
                               uint8_t b_end, uint32_t gap_us) {
     gw_uart_private_t *uart = (gw_uart_private_t *)ctx;
@@ -164,6 +168,7 @@ static const uart_rx_pump_ops_t uart_pump_ops = {
     .gap_take   = uart_pump_gap,
     .echo_skip  = uart_pump_echo_skip,
     .echo_write = uart_pump_echo_write,
+    .echo_only_after_frame_end = uart_pump_echo_only_after_frame_end,
     .deliver    = uart_pump_deliver,
 };
 
