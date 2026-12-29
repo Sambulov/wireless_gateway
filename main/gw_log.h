@@ -3,6 +3,7 @@
 #ifndef APIH_HOST_TEST
 #include "esp_log.h"
 #endif
+#include "platform.h"
 
 /* Переключатели информационных логов по видам модулей. По умолчанию выключены:
  * в обычной работе консоль молчит. Предупреждения и ошибки (ESP_LOGW/ESP_LOGE)
@@ -55,7 +56,7 @@
 
 #if GW_LOG_MODULE
 #define LOGI(tag, fmt, ...) ESP_LOGI(tag, fmt, ##__VA_ARGS__)
-#define LOGD(tag, fmt, ...) ESP_LOGD(tag, fmt, ##__VA_ARGS__)
+#define LOGD(tag, fmt, ...) platform_log_only_to_sink(tag, fmt, ##__VA_ARGS__)
 #else
 #define LOGI(tag, fmt, ...) ((void)0)
 #define LOGD(tag, fmt, ...) ((void)0)

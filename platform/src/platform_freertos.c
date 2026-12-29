@@ -132,27 +132,49 @@ static vprintf_like_t log_console;
 static platform_log_sink_t log_sink;
 static SemaphoreHandle_t log_line_mutex;
 
-static void copy_log_line_to_sink(const char *fmt, va_list args) {
-    static char line[256];
+static char log_line[256];
 
-    xSemaphoreTake(log_line_mutex, portMAX_DELAY);
-    int len = vsnprintf(line, sizeof(line), fmt, args);
-    if (len >= (int)sizeof(line)) {
-        len = sizeof(line) - 1;
-        line[len - 1] = '\n';
+static uint8_t can_write_to_sink(void) {
+    return log_sink != NULL && !xPortInIsrContext()
+           && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING;
+}
+
+static void send_line_to_sink(int len) {
+    if (len >= (int)sizeof(log_line)) {
+        len = sizeof(log_line) - 1;
+        log_line[len - 1] = '\n';
     }
-    if (len > 0) log_sink(line, (uint32_t)len);
-    xSemaphoreGive(log_line_mutex);
+    if (len > 0) log_sink(log_line, (uint32_t)len);
 }
 
 static int log_to_console_and_sink(const char *fmt, va_list args) {
-    if (!xPortInIsrContext() && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+    if (can_write_to_sink()) {
         va_list copy;
         va_copy(copy, args);
-        copy_log_line_to_sink(fmt, copy);
+        xSemaphoreTake(log_line_mutex, portMAX_DELAY);
+        send_line_to_sink(vsnprintf(log_line, sizeof(log_line), fmt, copy));
+        xSemaphoreGive(log_line_mutex);
         va_end(copy);
     }
     return log_console(fmt, args);
+}
+
+void platform_log_only_to_sink(const char *tag, const char *fmt, ...) {
+    va_list args;
+    int len;
+
+    if (!can_write_to_sink()) return;
+    xSemaphoreTake(log_line_mutex, portMAX_DELAY);
+    len = snprintf(log_line, sizeof(log_line), "D (%lu) %s: ",
+                   (unsigned long)esp_log_timestamp(), tag);
+    if (len > 0 && len < (int)sizeof(log_line)) {
+        va_start(args, fmt);
+        len += vsnprintf(log_line + len, sizeof(log_line) - len, fmt, args);
+        va_end(args);
+        if (len < (int)sizeof(log_line)) log_line[len++] = '\n';
+    }
+    send_line_to_sink(len);
+    xSemaphoreGive(log_line_mutex);
 }
 
 void platform_log_copy_to(platform_log_sink_t sink) {
