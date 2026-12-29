@@ -4,6 +4,7 @@
 #include "app.h"
 #include "platform.h"
 #include "driver/gpio.h"
+#include "esp_timer.h"
 #include "web_httpd.h"
 #include "net_iface.h"
 
@@ -112,9 +113,10 @@ static void api_worker_task(void *param)
 #define SERVICE_TASK_STACK      3072
 #define SERVICE_TASK_PERIOD_MS  1000
 
-static void service_log_memory(void)
+static void service_log_status(void)
 {
-    LOGI("service", "heap free %lu, min %lu",
+    LOGI("service", "uptime %llu s, heap free %lu, min %lu",
+         (unsigned long long)(esp_timer_get_time() / 1000000),
          (unsigned long)esp_get_free_heap_size(),
          (unsigned long)esp_get_minimum_free_heap_size());
 }
@@ -124,7 +126,7 @@ static void service_task(void *param)
     (void)param;
 
     for (;;) {
-        service_log_memory();
+        service_log_status();
         platform_delay_ms(SERVICE_TASK_PERIOD_MS);
     }
 }
