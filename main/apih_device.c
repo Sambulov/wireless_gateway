@@ -19,6 +19,7 @@
 #include "app.h"
 
 #include "apih_sys_internal.h"
+#include "health_log.h"
 
 #define GW_LOG_MODULE GW_LOG_API
 #include "gw_log.h"
@@ -47,6 +48,8 @@ static void handle_info(const sys_service_t *svc) {
     app_context_t *app = svc->app;
     char mac_ap[18], mac_sta[18], ip_sta[16], ip_ap[16];
     uint8_t clients = net_wifi_clients_count();
+    char restart[HEALTH_RESTART_TEXT_SIZE];
+    uint8_t restart_failed = health_restart_text(restart, sizeof(restart));
 
     /* MAC — у ДРАЙВЕРА, а не из eFuse: esp_read_mac() отдаёт заводской адрес даже
      * когда интерфейсу назначен другой (esp_wifi_set_mac его не меняет). */
@@ -84,6 +87,8 @@ static void handle_info(const sys_service_t *svc) {
     mac_text(app->sta_bssid, pin_now, sizeof(pin_now));
     gw_jsonw_str(&sys_w, "STA_PIN", wifi_mac_valid(app->sta_bssid) ? pin_now : "");
     gw_jsonw_int(&sys_w, "UPTIME", (int64_t)(esp_timer_get_time() / 1000000));
+    gw_jsonw_str(&sys_w, "RESTART", restart);
+    gw_jsonw_bool(&sys_w, "RESTART_FAILED", restart_failed);
     gw_jsonw_uint(&sys_w, "HEAP", (uint64_t)esp_get_free_heap_size());
     gw_jsonw_uint(&sys_w, "FS_TOTAL", (uint64_t)fs_total);
     gw_jsonw_uint(&sys_w, "FS_USED", (uint64_t)fs_used);

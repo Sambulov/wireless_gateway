@@ -70,6 +70,7 @@ typedef struct {
     char overflowed_task[PLATFORM_TASK_NAME_SIZE];
 } platform_restart_t;
 
+void platform_restart_init(void);
 void platform_restart_info(platform_restart_t *out);
 
 typedef void (*platform_log_sink_t)(const char *text, uint32_t len);

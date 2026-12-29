@@ -65,14 +65,23 @@ TEST(ApihLog, EmptyHistory) {
     CHECK(last_sent() == HISTORY("0", ""));
 }
 
-TEST(ApihLog, FullHistoryInOneFrame) {
+TEST(ApihLog, FullHistoryInParts) {
+    const uint32_t part = 4096;
     std::string b64;
     log("lost!");
     log(std::string(LOG_BUFFER_SIZE, 'A'));
+    ws_transport_stub_set_deferred(conn, 1);
     subscribe();
-    for (int i = 0; i < LOG_BUFFER_SIZE / 3; i++) b64 += "QUFB";
-    CHECK(last_sent() == "{\"ARG\":{\"POS\":5,\"LOG\":\"" + b64
-          + "QQ==\"},\"FID\":\"sys.log\",\"SID\":\"0x00000007\"}");
+    for (uint32_t i = 0; i < part / 3; i++) b64 += "QUFB";
+    for (uint32_t i = 0; i < LOG_BUFFER_SIZE / part; i++) {
+        const char *more = (i + 1 < LOG_BUFFER_SIZE / part) ? ",\"MORE\":1" : "";
+        ws_transport_stub_complete_pending(conn, TRANSPORT_OK);
+        CHECK(last_sent()
+              == "{\"ARG\":{\"POS\":" + std::to_string(5 + i * part) + ",\"LOG\":\"" + b64
+              + "QQ==\"" + more + "},\"FID\":\"sys.log\",\"SID\":\"0x00000007\"}");
+    }
+    ws_transport_stub_complete_pending(conn, TRANSPORT_OK);
+    LONGS_EQUAL(0, ws_transport_stub_pending_count(conn));
 }
 
 TEST(ApihLog, UnsubscribeStopsFrames) {

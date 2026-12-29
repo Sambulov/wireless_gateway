@@ -7,6 +7,7 @@ extern "C" {
 #include "CppUTest/TestHarness.h"
 
 #include <string.h>
+#include <string>
 
 TEST_GROUP(HealthLog) {
     uint32_t time_us = 0;
@@ -50,7 +51,7 @@ TEST(HealthLog, StartAfterFailure) {
 
 TEST(HealthLog, StartAfterStackOverflowNamesTheTask) {
     restarted("авария программы (panic)", 1, "ws_cycle");
-    STRCMP_EQUAL("W перезапуск: переполнен стек задачи ws_cycle\n", system_stub_log_text());
+    STRCMP_EQUAL("W перезапуск после сбоя: переполнен стек задачи ws_cycle\n", system_stub_log_text());
 }
 
 TEST(HealthLog, LowStackLoggedOnlyWhenItGetsWorse) {
@@ -62,4 +63,21 @@ TEST(HealthLog, LowStackLoggedOnlyWhenItGetsWorse) {
     system_stub_log_clear();
     check_stack(100);
     STRCMP_EQUAL("W у задачи api_work почти кончился стек: оставалось 100 Б\n", system_stub_log_text());
+}
+
+TEST(HealthLog, RestartTextForPage) {
+    char text[HEALTH_RESTART_TEXT_SIZE];
+    LONGS_EQUAL(0, health_restart_text(text, sizeof(text)));
+    STRCMP_EQUAL("включение питания", text);
+    restarted("сторож задач", 1, "");
+    LONGS_EQUAL(1, health_restart_text(text, sizeof(text)));
+    STRCMP_EQUAL("сторож задач", text);
+}
+
+TEST(HealthLog, LongestTaskNameFitsRestartText) {
+    char text[HEALTH_RESTART_TEXT_SIZE];
+    std::string task(PLATFORM_TASK_NAME_SIZE - 1, 'x');
+    restarted("авария программы (panic)", 1, task.c_str());
+    LONGS_EQUAL(1, health_restart_text(text, sizeof(text)));
+    STRCMP_EQUAL(("переполнен стек задачи " + task).c_str(), text);
 }

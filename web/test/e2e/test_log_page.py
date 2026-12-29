@@ -105,3 +105,29 @@ async def test_old_firmware(page, gw):
     await page.goto(gw.url("log.html"))
     await (await gw.expect("sys.log")).status(0x8000000E)
     await page.wait_for_function("document.getElementById('state').textContent === 'Прошивка без журнала'")
+
+
+async def test_history_in_parts_then_new_lines(page, gw):
+    req = await opened(page, gw)
+    await req.respond({**chunk("one\ntw", 100), "MORE": 1})
+    await gw.push("sys.log", chunk("three\n", 108))
+    await req.respond(chunk("o\n", 106))
+    await gw.push("sys.log", chunk("four\n", 114))
+    assert [t for _, t in await lines(page, 4)] == ["one", "two", "three", "four"]
+
+
+async def restart_shown(page, gw, info):
+    await page.goto(gw.url("log.html"))
+    await (await gw.expect("sys.info")).respond(info)
+    await page.wait_for_function("document.getElementById('restart').textContent !== ''")
+    return await page.text_content("#restart"), await page.get_attribute("#restart", "class")
+
+
+async def test_restart_after_failure_in_header(page, gw):
+    assert await restart_shown(page, gw, {"RESTART": "переполнен стек задачи <b>x</b>", "RESTART_FAILED": True}) == (
+        "Перезапуск после сбоя: переполнен стек задачи <b>x</b>", "failed")
+
+
+async def test_normal_start_in_header(page, gw):
+    assert await restart_shown(page, gw, {"RESTART": "включение питания", "RESTART_FAILED": False}) == (
+        "Запуск: включение питания", "")

@@ -189,6 +189,7 @@ void platform_log_copy_to(platform_log_sink_t sink) {
 
 static RTC_NOINIT_ATTR uint32_t overflow_mark;
 static RTC_NOINIT_ATTR char overflow_task[PLATFORM_TASK_NAME_SIZE];
+static uint8_t stack_overflowed;
 
 void vApplicationStackOverflowHook(TaskHandle_t task, char *name) {
     char text[64] = "stack overflow in task ";
@@ -198,6 +199,11 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *name) {
     overflow_mark = OVERFLOW_MARK;
     strlcat(text, name, sizeof(text));
     esp_system_abort(text);
+}
+
+void platform_restart_init(void) {
+    stack_overflowed = esp_reset_reason() == ESP_RST_PANIC && overflow_mark == OVERFLOW_MARK;
+    overflow_mark = 0;
 }
 
 void platform_restart_info(platform_restart_t *out) {
@@ -230,7 +236,6 @@ void platform_restart_info(platform_restart_t *out) {
             out->is_failure = reasons[i].is_failure;
         }
     }
-    if (code == ESP_RST_PANIC && overflow_mark == OVERFLOW_MARK)
+    if (stack_overflowed)
         strlcpy(out->overflowed_task, overflow_task, sizeof(out->overflowed_task));
-    overflow_mark = 0;
 }

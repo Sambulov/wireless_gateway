@@ -1,5 +1,6 @@
 #include "health_log.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "cpu_load.h"
@@ -10,17 +11,26 @@
 static cpu_load_task_t reported[PLATFORM_TASKS_MAX];
 static uint32_t reported_count;
 
-void health_log_restart_reason(void) {
+uint8_t health_restart_text(char *out, uint32_t size) {
     platform_restart_t restart;
 
-    reported_count = 0;
     platform_restart_info(&restart);
-    if (restart.overflowed_task[0])
-        platform_log_w(LOG_TAG, "перезапуск: переполнен стек задачи %s", restart.overflowed_task);
-    else if (restart.is_failure)
-        platform_log_w(LOG_TAG, "перезапуск после сбоя: %s", restart.reason);
+    if (restart.overflowed_task[0]) {
+        snprintf(out, size, "переполнен стек задачи %s", restart.overflowed_task);
+        return 1;
+    }
+    snprintf(out, size, "%s", restart.reason);
+    return restart.is_failure;
+}
+
+void health_log_restart_reason(void) {
+    char text[HEALTH_RESTART_TEXT_SIZE];
+
+    reported_count = 0;
+    if (health_restart_text(text, sizeof(text)))
+        platform_log_w(LOG_TAG, "перезапуск после сбоя: %s", text);
     else
-        platform_log_i(LOG_TAG, "запуск: %s", restart.reason);
+        platform_log_i(LOG_TAG, "запуск: %s", text);
 }
 
 static uint8_t is_news(const cpu_load_task_t *task) {

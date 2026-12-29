@@ -7,11 +7,12 @@
 
 #include "Converters/Base64Encoding.h"
 
-#define LOG_ARG_OVERHEAD 40
+#define LOG_ARG_OVERHEAD 48
+#define HISTORY_CHUNK_SIZE 4096
 #define BASE64_SIZE(len) (((len) + 2) / 3 * 4 + 1)
 
 static char *build_log_response(uint32_t position, const char *text, uint32_t len,
-                                uint32_t *arg_len) {
+                                uint8_t has_more, uint32_t *arg_len) {
     uint32_t b64_size = BASE64_SIZE(len);
     char *arg = api_call_begin_response(LOG_ARG_OVERHEAD + b64_size);
     int32_t b64_len = 0;
@@ -27,34 +28,37 @@ static char *build_log_response(uint32_t position, const char *text, uint32_t le
         return NULL;
     }
     n += b64_len;
-    n += sprintf(arg + n, "\"}");
+    n += sprintf(arg + n, has_more ? "\",\"MORE\":1}" : "\"}");
     *arg_len = (uint32_t)n;
     return arg;
 }
 
 static void send_to_subscribers(void *ctx, uint32_t position, const char *text, uint32_t len) {
     uint32_t arg_len;
-    char *arg = build_log_response(position, text, len, &arg_len);
+    char *arg = build_log_response(position, text, len, 0, &arg_len);
 
     if (arg)
         api_call_group_response(ctx, ESP_WS_API_SYS_LOG, arg, arg_len);
 }
 
 static uint8_t send_history(void *call) {
-    char *text = malloc(LOG_BUFFER_SIZE);
-    char *arg = NULL;
+    char *text = malloc(HISTORY_CHUNK_SIZE);
+    uint32_t end = log_buffer_end();
     uint32_t position = 0;
+    uint8_t ok = text != NULL;
     uint32_t arg_len;
     uint32_t len;
+    char *arg;
 
-    if (text) {
-        len = log_buffer_read(&position, text, LOG_BUFFER_SIZE);
-        arg = build_log_response(position - len, text, len, &arg_len);
-        free(text);
-    }
-    if (!arg)
-        arg = build_log_response(0, NULL, 0, &arg_len);
-    return arg && api_call_send_response(call, arg, arg_len);
+    if (!ok)
+        return 0;
+    do {
+        len = log_buffer_read(&position, text, HISTORY_CHUNK_SIZE);
+        arg = build_log_response(position - len, text, len, position < end, &arg_len);
+        ok = arg && api_call_send_response(call, arg, arg_len);
+    } while (ok && position < end);
+    free(text);
+    return ok;
 }
 
 static uint8_t sys_log_handler(void *call, void **context, uint8_t *data, uint32_t data_len) {

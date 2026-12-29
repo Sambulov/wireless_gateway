@@ -213,6 +213,7 @@ void app_main(void)
              app_context.ap_cnf.ap.ssid, app_context.ap_cnf.ap.password);
 #endif
 
+    platform_restart_init();
     logger_init();
     platform_log_copy_to(logger_write);
 

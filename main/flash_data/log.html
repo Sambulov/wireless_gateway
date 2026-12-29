@@ -15,6 +15,8 @@
     header button { padding: 5px 14px; border: 0; border-radius: 5px; background: #e94560; color: #fff;
                     font: inherit; cursor: pointer; }
     header button:hover { background: #c73652; }
+    #restart { color: #aab4c8; }
+    #restart.failed { color: #f87171; font-weight: 600; }
     .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 12px; font-size: 12px; }
     .badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
     .badge.ok { background: #1b4332; color: #52c97a; }
@@ -31,6 +33,7 @@
 <header>
     <h1>Журнал прибора</h1>
     <span id="state" class="badge err">Нет соединения</span>
+    <span id="restart"></span>
     <label><input type="checkbox" id="follow" checked> Следить за новыми</label>
     <button id="clear">Очистить</button>
 </header>
@@ -50,6 +53,13 @@
     function setState(text, ok) {
         $('state').textContent = text;
         $('state').className = 'badge ' + (ok ? 'ok' : 'err');
+    }
+
+    function showRestart(info) {
+        if (typeof info.RESTART !== 'string') return;
+        const failed = Boolean(info.RESTART_FAILED);
+        $('restart').textContent = (failed ? 'Перезапуск после сбоя: ' : 'Запуск: ') + info.RESTART;
+        $('restart').className = failed ? 'failed' : '';
     }
 
     function addLine(text, cls) {
@@ -95,12 +105,13 @@
 
     function connect() {
         const ws = new WebSocket(gatewayUrl(location));
-        const stream = { decoder: new TextDecoder(), next: 0, beforeHistory: [] };
+        const stream = { decoder: new TextDecoder(), next: null, beforeHistory: [] };
         ws.onopen = () => {
             setState('Подключено', true);
             if (connectedBefore) addNote('— связь восстановлена, дальше последние сообщения прибора —');
             connectedBefore = true;
             ws.send(JSON.stringify({ FID: 'sys.log', SID: 1, ARG: {} }));
+            ws.send(JSON.stringify({ FID: 'sys.info', SID: 2, ARG: {} }));
         };
         ws.onclose = () => {
             setState('Нет соединения', false);
@@ -109,6 +120,7 @@
         ws.onmessage = (ev) => {
             let msg;
             try { msg = JSON.parse(ev.data); } catch (e) { return; }
+            if (msg && msg.FID === 'sys.info' && msg.ARG) showRestart(msg.ARG);
             if (!msg || msg.FID !== 'sys.log') return;
             const status = String(msg.STA).toLowerCase();
             if (status === NO_HANDLER) setState('Прошивка без журнала', false);
@@ -116,8 +128,9 @@
             if (!msg.ARG || typeof msg.ARG.LOG !== 'string') return;
             const isHistory = msg.SID !== undefined;
             if (isHistory) {
-                stream.next = msg.ARG.POS;
+                if (stream.next === null) stream.next = msg.ARG.POS;
                 showChunk(msg.ARG, stream);
+                if (msg.ARG.MORE) return;
                 stream.beforeHistory.forEach(arg => showChunk(arg, stream));
                 stream.beforeHistory = null;
             } else if (stream.beforeHistory) {

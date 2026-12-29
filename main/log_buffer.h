@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#define LOG_BUFFER_SIZE 4096
+#define LOG_BUFFER_SIZE 16384
 
 void log_buffer_init(void);
 uint32_t log_buffer_write(const char *text, uint32_t len);
