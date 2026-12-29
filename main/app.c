@@ -3,7 +3,7 @@
 
 #include "app.h"
 #include "cpu_load.h"
-#include "log_buffer.h"
+#include "logger.h"
 #include "platform.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
@@ -211,8 +211,8 @@ void app_main(void)
              app_context.ap_cnf.ap.ssid, app_context.ap_cnf.ap.password);
 #endif
 
-    log_buffer_init();
-    platform_log_copy_to(log_buffer_write);
+    logger_init();
+    platform_log_copy_to(logger_write);
 
     if (CONFIG_GW_LED_GPIO >= 0) {
         gpio_reset_pin(CONFIG_GW_LED_GPIO);
@@ -346,6 +346,7 @@ void app_main(void)
 
     platform_task_create(service_task, "service", SERVICE_TASK_STACK, NULL,
                          SERVICE_TASK_PRIO);
+    logger_start();
 
     uint32_t led_tick = 0;
     uint8_t led_state = 0;

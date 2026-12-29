@@ -173,6 +173,10 @@ void platform_task_create(void (*fn)(void *), const char *name,
 
 void platform_task_self_delete(void) {}
 
+static const void *stub_current_task = "main";
+const void *platform_task_current(void) { return stub_current_task; }
+void system_stub_set_current_task(const void *task) { stub_current_task = task; }
+
 static platform_task_info_t stub_tasks[PLATFORM_TASKS_MAX];
 static uint32_t stub_tasks_count;
 static uint32_t stub_tasks_time_us;

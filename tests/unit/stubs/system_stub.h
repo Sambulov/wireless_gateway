@@ -56,6 +56,7 @@ uint32_t system_stub_queue_count(void *queue);
 const api_system_t *system_stub_api_system(void);
 /* Сколько миллисекунд кто-то просил подождать (суммарно с последнего сброса) */
 uint32_t system_stub_last_delay(void);
+void     system_stub_set_current_task(const void *task);
 /* Сколько раз кто-то просил перезагрузить прибор (esp_restart из esp_system.h:
  * служба прошивки перезагружается в принятый образ). Перезагрузки не
  * происходит — считается вызов. */

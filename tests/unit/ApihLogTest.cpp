@@ -1,6 +1,7 @@
 extern "C" {
 #include "apih_sys_internal.h"
 #include "log_buffer.h"
+#include "logger.h"
 }
 #include "system_stub.h"
 #include "transport_stub.h"
@@ -10,8 +11,10 @@ extern "C" {
 #include <string.h>
 #include <string>
 
-#define FRAME(body) "{\"FID\":\"sys.log\",\"SID\":\"0x00000007\"," body "}"
-#define LOG_FRAME(lost, b64) FRAME("\"ARG\":{\"LOST\":" lost ",\"LOG\":\"" b64 "\"}")
+#define STATUS(sta) "{\"FID\":\"sys.log\",\"SID\":\"0x00000007\",\"STA\":\"" sta "\"}"
+#define ARG(pos, b64) "{\"ARG\":{\"POS\":" pos ",\"LOG\":\"" b64 "\"}"
+#define HISTORY(pos, b64) ARG(pos, b64) ",\"FID\":\"sys.log\",\"SID\":\"0x00000007\"}"
+#define NEW_LINES(pos, b64) ARG(pos, b64) ",\"FID\":\"sys.log\"}"
 
 TEST_GROUP(ApihLog) {
     app_context_t app;
@@ -26,7 +29,7 @@ TEST_GROUP(ApihLog) {
         conn = ws_transport_stub_connect(1);
         app.api_ap = api;
         apih_sys_common_init(&app);
-        log_buffer_init();
+        logger_init();
         LONGS_EQUAL(ESP_OK, apih_log_run(&app));
     }
     void teardown() {
@@ -40,40 +43,43 @@ TEST_GROUP(ApihLog) {
         api_worker(api);
     }
     void subscribe() { client_sends("{\"FID\":\"sys.log\",\"SID\":7,\"ARG\":{}}"); }
-    std::string sent_after(uint32_t ms) {
-        system_stub_advance_time(ms);
-        api_worker(api);
+    std::string last_sent() {
         const char *last = ws_transport_stub_last_sent(conn);
         return last ? last : "";
     }
+    void log(const std::string &text) { logger_write(text.data(), (uint32_t)text.size()); }
 };
 
-TEST(ApihLog, HistoryThenNewLinesAfterQuiet) {
-    log_buffer_write("old\n", 4);
+TEST(ApihLog, HistoryThenNewLines) {
+    log("old\n");
+    logger_step();
     subscribe();
-    CHECK(sent_after(0) == FRAME("\"STA\":\"0x00000001\""));
-    CHECK(sent_after(LOG_BUFFER_FLUSH_QUIET_MS) == LOG_FRAME("0", "b2xkCg=="));
-
-    log_buffer_write("new", 3);
-    CHECK(sent_after(API_PULSE_INTERVAL_MS) == LOG_FRAME("0", "b2xkCg=="));
-    CHECK(sent_after(LOG_BUFFER_FLUSH_QUIET_MS) == LOG_FRAME("0", "bmV3"));
+    CHECK(last_sent() == HISTORY("0", "b2xkCg=="));
+    log("new");
+    logger_step();
+    CHECK(last_sent() == NEW_LINES("4", "bmV3"));
 }
 
-TEST(ApihLog, ThresholdSendsWithoutWaiting) {
+TEST(ApihLog, EmptyHistory) {
     subscribe();
-    const std::string text(LOG_BUFFER_FLUSH_THRESHOLD, 'A');
+    CHECK(last_sent() == HISTORY("0", ""));
+}
+
+TEST(ApihLog, FullHistoryInOneFrame) {
     std::string b64;
-    for (size_t i = 0; i < text.size() / 3; i++) b64 += "QUFB";
-    log_buffer_write(text.data(), text.size());
-    CHECK(sent_after(API_PULSE_INTERVAL_MS)
-          == "{\"FID\":\"sys.log\",\"SID\":\"0x00000007\",\"ARG\":{\"LOST\":0,\"LOG\":\"" + b64 + "\"}}");
+    log("lost!");
+    log(std::string(LOG_BUFFER_SIZE, 'A'));
+    subscribe();
+    for (int i = 0; i < LOG_BUFFER_SIZE / 3; i++) b64 += "QUFB";
+    CHECK(last_sent() == "{\"ARG\":{\"POS\":5,\"LOG\":\"" + b64
+          + "QQ==\"},\"FID\":\"sys.log\",\"SID\":\"0x00000007\"}");
 }
 
 TEST(ApihLog, UnsubscribeStopsFrames) {
     subscribe();
     client_sends("{\"FID\":\"sys.log\",\"SID\":7}");
-    const std::string done = FRAME("\"STA\":\"0x00000000\"");
-    CHECK(sent_after(0) == done);
-    log_buffer_write("x", 1);
-    CHECK(sent_after(LOG_BUFFER_FLUSH_QUIET_MS) == done);
+    CHECK(last_sent() == STATUS("0x00000000"));
+    log("x");
+    logger_step();
+    CHECK(last_sent() == STATUS("0x00000000"));
 }

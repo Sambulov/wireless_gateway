@@ -80,9 +80,14 @@
         unfinishedLine = addLine(start + part);
     }
 
-    function showChunk(arg, decoder) {
-        if (arg.LOST > 0) addNote(`— пропущено ${arg.LOST} байт —`);
-        addText(decoder.decode(Uint8Array.from(atob(arg.LOG), c => c.charCodeAt(0)), { stream: true }));
+    function showChunk(arg, stream) {
+        const bytes = Uint8Array.from(atob(arg.LOG), c => c.charCodeAt(0));
+        const end = arg.POS + bytes.length;
+        if (stream.next === null) stream.next = arg.POS;
+        if (arg.POS > stream.next) addNote(`— пропущено ${arg.POS - stream.next} байт —`);
+        const fresh = bytes.subarray(Math.max(0, stream.next - arg.POS));
+        stream.next = Math.max(stream.next, end);
+        addText(stream.decoder.decode(fresh, { stream: true }));
         const log = $('log');
         while (log.childElementCount > MAX_LINES) log.firstElementChild.remove();
         if ($('follow').checked) log.scrollTop = log.scrollHeight;
@@ -90,7 +95,7 @@
 
     function connect() {
         const ws = new WebSocket(gatewayUrl(location));
-        const decoder = new TextDecoder();
+        const stream = { decoder: new TextDecoder(), next: null, subscribed: false };
         ws.onopen = () => {
             setState('Подключено', true);
             if (connectedBefore) addNote('— связь восстановлена, дальше последние сообщения прибора —');
@@ -106,7 +111,8 @@
             try { msg = JSON.parse(ev.data); } catch (e) { return; }
             if (!msg || msg.FID !== 'sys.log') return;
             if (String(msg.STA).toLowerCase() === NO_HANDLER) setState('Прошивка без журнала', false);
-            if (msg.ARG && typeof msg.ARG.LOG === 'string') showChunk(msg.ARG, decoder);
+            if (msg.STA !== undefined) stream.subscribed = parseInt(msg.STA, 16) === 1;
+            if (stream.subscribed && msg.ARG && typeof msg.ARG.LOG === 'string') showChunk(msg.ARG, stream);
         };
     }
 

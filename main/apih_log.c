@@ -1,59 +1,86 @@
 #include "apih_sys_internal.h"
 #include "log_buffer.h"
+#include "logger.h"
+
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "Converters/Base64Encoding.h"
 
-#define LOG_CHUNK      LOG_BUFFER_FLUSH_THRESHOLD
-#define LOG_CHUNK_B64  (LOG_CHUNK * 4 / 3 + 4)
+#define LOG_ARG_OVERHEAD 40
+#define BASE64_SIZE(len) (((len) + 2) / 3 * 4 + 1)
 
-static uint8_t send_log_chunk(void *call, uint32_t *position) {
-    static char chunk[LOG_CHUNK];
-    static char chunk_b64[LOG_CHUNK_B64 + 1];
-    uint32_t next = *position;
-    uint32_t lost;
+static char *build_log_response(uint32_t position, const char *text, uint32_t len,
+                                uint32_t *arg_len) {
+    uint32_t b64_size = BASE64_SIZE(len);
+    char *arg = api_call_begin_response(LOG_ARG_OVERHEAD + b64_size);
+    int32_t b64_len = 0;
+    int n;
+
+    if (!arg)
+        return NULL;
+    n = sprintf(arg, "{\"POS\":%lu,\"LOG\":\"", (unsigned long)position);
+    if (len)
+        b64_len = base64_encode((uint8_t *)arg + n, b64_size, (const uint8_t *)text, len);
+    if (b64_len < 0) {
+        api_call_cancel_response(arg);
+        return NULL;
+    }
+    n += b64_len;
+    n += sprintf(arg + n, "\"}");
+    *arg_len = (uint32_t)n;
+    return arg;
+}
+
+static void send_to_subscribers(void *ctx, uint32_t position, const char *text, uint32_t len) {
+    uint32_t arg_len;
+    char *arg = build_log_response(position, text, len, &arg_len);
+
+    if (arg)
+        api_call_group_response(ctx, ESP_WS_API_SYS_LOG, arg, arg_len);
+}
+
+static void send_history(void *call) {
+    char *text = malloc(LOG_BUFFER_SIZE);
+    uint32_t position = 0;
+    uint32_t arg_len;
     uint32_t len;
-    int32_t b64_len;
+    char *arg;
 
-    len = log_buffer_read(&next, chunk, sizeof(chunk), &lost);
-    b64_len = base64_encode((uint8_t *)chunk_b64, LOG_CHUNK_B64, (const uint8_t *)chunk, len);
-    if (b64_len < 0)
-        return HDL_FALSE;
-    chunk_b64[b64_len] = '\0';
-
-    resp_begin();
-    gw_jsonw_uint(&sys_w, "LOST", lost);
-    gw_jsonw_str(&sys_w, "LOG", chunk_b64);
-    len = (uint32_t)gw_jsonw_finish(&sys_w);
-    if (!len || !api_call_send_arg(call, sys_w.buf, len))
-        return HDL_FALSE;
-    *position = next;
-    return HDL_TRUE;
+    if (!text)
+        return;
+    len = log_buffer_read(&position, text, LOG_BUFFER_SIZE);
+    arg = build_log_response(position - len, text, len, &arg_len);
+    if (arg)
+        api_call_send_response(call, arg, arg_len);
+    free(text);
 }
 
 static uint8_t sys_log_handler(void *call, void **context, uint8_t *data, uint32_t data_len) {
-    uint32_t position = (uint32_t)(uintptr_t)*context;
-
+    (void)context;
     if (!call)
         return HDL_FALSE;
-    if (data && !data_len) {
+    if (!data)
+        return HDL_TRUE;
+    if (!data_len) {
         api_call_send_status(call, API_CALL_STATUS_COMPLETE);
         return HDL_FALSE;
     }
-    if (data) {
-        api_call_send_status(call, API_CALL_STATUS_EXECUTING);
-        position = log_buffer_oldest_position();
-    } else if (log_buffer_should_flush(position)) {
-        send_log_chunk(call, &position);
-    }
-    *context = (void *)(uintptr_t)position;
+    api_call_send_status(call, API_CALL_STATUS_EXECUTING);
+    send_history(call);
     return HDL_TRUE;
+}
+
+static uint8_t register_log(api_t *api) {
+    return register_service(api, sys_log_handler, ESP_WS_API_SYS_LOG, NULL)
+           && logger_add_output(send_to_subscribers, api);
 }
 
 esp_err_t apih_log_run(app_context_t *app) {
     uint8_t ok;
 
-    ok = register_service(app->api_ap, sys_log_handler, ESP_WS_API_SYS_LOG, NULL);
+    ok = register_log(app->api_ap);
     if (app->api_sta != NULL)
-        ok &= register_service(app->api_sta, sys_log_handler, ESP_WS_API_SYS_LOG, NULL);
+        ok &= register_log(app->api_sta);
     return ok ? ESP_OK : ESP_FAIL;
 }

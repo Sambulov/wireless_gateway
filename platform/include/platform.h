@@ -42,6 +42,7 @@ void       platform_delay_ms(uint32_t ms);
 void platform_task_create(void (*fn)(void *), const char *name,
                         uint32_t stack_words, void *arg, int priority);
 void platform_task_self_delete(void);
+const void *platform_task_current(void);
 
 #define PLATFORM_TASK_NAME_SIZE 16
 #define PLATFORM_TASKS_MAX      32

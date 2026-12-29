@@ -123,6 +123,10 @@ void platform_log_w(const char *tag, const char *fmt, ...) {
     va_end(args);
 }
 
+const void *platform_task_current(void) {
+    return xTaskGetCurrentTaskHandle();
+}
+
 static vprintf_like_t log_console;
 static platform_log_sink_t log_sink;
 static SemaphoreHandle_t log_line_mutex;

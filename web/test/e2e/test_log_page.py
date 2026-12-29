@@ -3,9 +3,9 @@ import base64
 LINES = "els => els.map(e => [e.className, e.textContent])"
 
 
-def chunk(text, lost=0):
+def chunk(text, pos=0):
     data = text if isinstance(text, bytes) else text.encode()
-    return {"LOST": lost, "LOG": base64.b64encode(data).decode()}
+    return {"POS": pos, "LOG": base64.b64encode(data).decode()}
 
 
 async def opened(page, gw):
@@ -34,18 +34,19 @@ async def test_line_and_letter_split_between_chunks(page, gw):
     data = "E (1) app: ёж\nend".encode()
     cut = data.index("ё".encode()) + 1
     await req.respond(chunk(data[:1]))
-    await req.respond(chunk(data[1:cut]))
-    await req.respond(chunk(data[cut:]))
+    await req.respond(chunk(data[1:cut], 1))
+    await req.respond(chunk(data[cut:], cut))
     await page.wait_for_function("document.getElementById('log').textContent.endsWith('end')")
     assert await lines(page, 2) == [["E", "E (1) app: ёж"], ["", "end"]]
 
 
 async def test_lost_bytes_and_clear(page, gw):
     req = await opened(page, gw)
-    await req.respond(chunk("a\n", lost=12))
-    assert await lines(page, 2) == [["note", "— пропущено 12 байт —"], ["", "a"]]
+    await req.respond(chunk("a\n", 100))
+    await req.respond(chunk("b\n", 114))
+    assert await lines(page, 3) == [["", "a"], ["note", "— пропущено 12 байт —"], ["", "b"]]
     await page.click("#clear")
-    await req.respond(chunk("b\n"))
+    await req.respond(chunk("b\n", 116))
     assert await lines(page, 1) == [["", "b"]]
 
 
@@ -56,7 +57,7 @@ async def test_follow_can_be_switched_off(page, gw):
     at_bottom = "(e => e.scrollHeight - e.scrollTop - e.clientHeight < 2)(document.getElementById('log'))"
     assert await page.evaluate(at_bottom)
     await page.uncheck("#follow")
-    await req.respond(chunk("more\n" * 50))
+    await req.respond(chunk("more\n" * 50, 1500))
     await lines(page, 350)
     assert not await page.evaluate(at_bottom)
 
@@ -67,9 +68,21 @@ async def test_reconnects_and_subscribes_again(page, gw):
     await lines(page, 1)
     await gw.drop()
     again = await gw.expect("sys.log", timeout=5)
+    await again.status(1)
     await again.respond(chunk("b\n"))
     assert [t for _, t in await lines(page, 3)] == [
         "a", "— связь восстановлена, дальше последние сообщения прибора —", "b"]
+
+
+async def test_overlap_with_history_not_repeated(page, gw):
+    await page.goto(gw.url("log.html"))
+    req = await gw.expect("sys.log")
+    await req.respond(chunk("early\n", 4))
+    await req.status(1)
+    await req.respond(chunk("one\nearly\n"))
+    await req.respond(chunk("early\n", 4))
+    await req.respond(chunk("rly\nnew\n", 6))
+    assert [t for _, t in await lines(page, 3)] == ["one", "early", "new"]
 
 
 async def test_old_firmware(page, gw):
