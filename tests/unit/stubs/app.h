@@ -47,6 +47,7 @@ typedef int esp_err_t;
 #define ESP_WS_API_UART2_MODBUS_REQ  "uart2.modbus"
 #define ESP_WS_API_SYS_FILES         "sys.files"
 #define ESP_WS_API_SYS_TASKS         "sys.tasks"
+#define ESP_WS_API_SYS_LOG           "sys.log"
 #define ESP_WS_API_SYS_FILE_WRITE    "sys.file.write"
 #define ESP_WS_API_SYS_FILE_DELETE   "sys.file.delete"
 #define ESP_WS_API_SYS_FILE_RENAME   "sys.file.rename"

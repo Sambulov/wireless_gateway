@@ -61,6 +61,8 @@ C_SRCS := \
     apih_files.c \
     apih_tasks.c \
     cpu_load.c \
+    apih_log.c \
+    log_buffer.c \
     fs_store_stub.c \
     apih_modbus.c \
     ModBus.c \
@@ -96,6 +98,8 @@ CPP_SRCS := \
     ApihFilesTest.cpp \
     ApihTasksTest.cpp \
     CpuLoadTest.cpp \
+    LogBufferTest.cpp \
+    ApihLogTest.cpp \
     ApihModbusTest.cpp \
     WebIfacePolicyTest.cpp \
     FsPathTest.cpp \

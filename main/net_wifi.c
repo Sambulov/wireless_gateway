@@ -351,7 +351,7 @@ void net_wifi_init(wifi_config_t *ap_cnf, wifi_config_t *sta_cnf,
 #endif
 
     if ((sta_cnf != NULL) && (sta_cnf->sta.ssid[0] != '\0')) {
-        LOGI(TAG, "Station target: SSID=%s, Password=%s", sta_cnf->sta.ssid, sta_cnf->sta.password);
+        LOGI(TAG, "Station target: SSID=%s", sta_cnf->sta.ssid);
         net_wifi_sta_set_target(sta_cnf, sta_bssid);
     }
 
@@ -365,7 +365,7 @@ void net_wifi_init(wifi_config_t *ap_cnf, wifi_config_t *sta_cnf,
     }
 
 #if CONFIG_WIFI_AP_ENABLE
-    LOGI(TAG, "Starting AP: SSID=%s, Password=%s", ap_cnf->ap.ssid, ap_cnf->ap.password);
+    LOGI(TAG, "Starting AP: SSID=%s", ap_cnf->ap.ssid);
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, ap_cnf));
 #endif
 

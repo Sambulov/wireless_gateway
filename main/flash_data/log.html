@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Журнал прибора</title>
+<style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #f0f2f5; color: #1a1a2e;
+           font: 13px 'Segoe UI', system-ui, sans-serif; }
+    header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 0 16px; min-height: 52px;
+             background: linear-gradient(135deg, #1a1a2e 0%, #16213e 60%, #0f3460 100%); color: #e0e6f0; }
+    header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .5px; }
+    header label { display: flex; align-items: center; gap: 6px; color: #aab4c8; cursor: pointer; }
+    header button { padding: 5px 14px; border: 0; border-radius: 5px; background: #e94560; color: #fff;
+                    font: inherit; cursor: pointer; }
+    header button:hover { background: #c73652; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 12px; font-size: 12px; }
+    .badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .badge.ok { background: #1b4332; color: #52c97a; }
+    .badge.err { background: #4a1020; color: #f87171; }
+    #log { flex: 1; min-height: 0; margin: 16px; padding: 12px 14px; overflow: auto; border-radius: 10px; background: #fff;
+           box-shadow: 0 2px 10px rgba(0,0,0,.08); font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace;
+           white-space: pre-wrap; overflow-wrap: anywhere; }
+    #log .E { color: #b91c1c; }
+    #log .W { color: #b45309; }
+    #log .D, #log .V, #log .note { color: #9ca3af; }
+</style>
+</head>
+<body>
+<header>
+    <h1>Журнал прибора</h1>
+    <span id="state" class="badge err">Нет соединения</span>
+    <label><input type="checkbox" id="follow" checked> Следить за новыми</label>
+    <button id="clear">Очистить</button>
+</header>
+<div id="log"></div>
+
+<script src="gateway_url.js"></script>
+<script>
+    const MAX_LINES = 5000;
+    const RECONNECT_MS = 2000;
+    const NO_HANDLER = '0x8000000e';
+
+    const $ = id => document.getElementById(id);
+    let unfinishedLine = null;
+    let connectedBefore = false;
+
+    function setState(text, ok) {
+        $('state').textContent = text;
+        $('state').className = 'badge ' + (ok ? 'ok' : 'err');
+    }
+
+    function addLine(text, cls) {
+        const line = document.createElement('div');
+        line.textContent = text;
+        line.className = cls || (/^([EWIDV]) \(/.exec(text) || [])[1] || '';
+        $('log').append(line);
+        return line;
+    }
+
+    function addNote(text) {
+        unfinishedLine = null;
+        addLine(text, 'note');
+    }
+
+    function addText(text) {
+        const parts = text.split('\n');
+        const last = parts.pop();
+        for (const part of parts) {
+            addLineEnd(part.replace(/\r$/, ''));
+            unfinishedLine = null;
+        }
+        if (last) addLineEnd(last);
+    }
+
+    function addLineEnd(part) {
+        const start = unfinishedLine ? unfinishedLine.textContent : '';
+        if (unfinishedLine) unfinishedLine.remove();
+        unfinishedLine = addLine(start + part);
+    }
+
+    function showChunk(arg, decoder) {
+        if (arg.LOST > 0) addNote(`— пропущено ${arg.LOST} байт —`);
+        addText(decoder.decode(Uint8Array.from(atob(arg.LOG), c => c.charCodeAt(0)), { stream: true }));
+        const log = $('log');
+        while (log.childElementCount > MAX_LINES) log.firstElementChild.remove();
+        if ($('follow').checked) log.scrollTop = log.scrollHeight;
+    }
+
+    function connect() {
+        const ws = new WebSocket(gatewayUrl(location));
+        const decoder = new TextDecoder();
+        ws.onopen = () => {
+            setState('Подключено', true);
+            if (connectedBefore) addNote('— связь восстановлена, дальше последние сообщения прибора —');
+            connectedBefore = true;
+            ws.send(JSON.stringify({ FID: 'sys.log', SID: 1, ARG: {} }));
+        };
+        ws.onclose = () => {
+            setState('Нет соединения', false);
+            setTimeout(connect, RECONNECT_MS);
+        };
+        ws.onmessage = (ev) => {
+            let msg;
+            try { msg = JSON.parse(ev.data); } catch (e) { return; }
+            if (!msg || msg.FID !== 'sys.log') return;
+            if (String(msg.STA).toLowerCase() === NO_HANDLER) setState('Прошивка без журнала', false);
+            if (msg.ARG && typeof msg.ARG.LOG === 'string') showChunk(msg.ARG, decoder);
+        };
+    }
+
+    $('clear').onclick = () => { $('log').replaceChildren(); unfinishedLine = null; };
+    connect();
+</script>
+</body>
+</html>

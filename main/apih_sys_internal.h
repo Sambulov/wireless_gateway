@@ -119,6 +119,7 @@ void apih_sys_common_init(app_context_t *app);
 esp_err_t apih_wifi_run(app_context_t *app);    /* wifi.sta/ap/mac/scan */
 esp_err_t apih_device_run(app_context_t *app);  /* sys.info, sys.net, sys.reboot */
 esp_err_t apih_tasks_run(app_context_t *app);
+esp_err_t apih_log_run(app_context_t *app);
 esp_err_t apih_files_run(app_context_t *app);   /* sys.files, sys.file.* */
 /* только AP-ядро: прошивка со станции не принимается (см. apih_fw.c) */
 esp_err_t apih_fw_run(app_context_t *app);

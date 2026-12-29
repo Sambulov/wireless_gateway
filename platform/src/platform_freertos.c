@@ -122,3 +122,38 @@ void platform_log_w(const char *tag, const char *fmt, ...) {
     platform_log_write(ESP_LOG_WARN, tag, fmt, args);
     va_end(args);
 }
+
+static vprintf_like_t log_console;
+static platform_log_sink_t log_sink;
+static SemaphoreHandle_t log_line_mutex;
+
+static void copy_log_line_to_sink(const char *fmt, va_list args) {
+    static char line[256];
+
+    xSemaphoreTake(log_line_mutex, portMAX_DELAY);
+    int len = vsnprintf(line, sizeof(line), fmt, args);
+    if (len >= (int)sizeof(line)) {
+        len = sizeof(line) - 1;
+        line[len - 1] = '\n';
+    }
+    if (len > 0) log_sink(line, (uint32_t)len);
+    xSemaphoreGive(log_line_mutex);
+}
+
+static int log_to_console_and_sink(const char *fmt, va_list args) {
+    if (!xPortInIsrContext() && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+        va_list copy;
+        va_copy(copy, args);
+        copy_log_line_to_sink(fmt, copy);
+        va_end(copy);
+    }
+    return log_console(fmt, args);
+}
+
+void platform_log_copy_to(platform_log_sink_t sink) {
+    log_line_mutex = xSemaphoreCreateMutex();
+    if (log_line_mutex == NULL) return;
+    log_sink = sink;
+    log_console = vprintf;
+    log_console = esp_log_set_vprintf(log_to_console_and_sink);
+}

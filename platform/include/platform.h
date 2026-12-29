@@ -62,3 +62,6 @@ void platform_log_i(const char *tag, const char *fmt, ...);
  * консоли 115200 — вывод синхронный и тормозит обработку. */
 void platform_log_d(const char *tag, const char *fmt, ...);
 void platform_log_w(const char *tag, const char *fmt, ...);
+
+typedef void (*platform_log_sink_t)(const char *text, uint32_t len);
+void platform_log_copy_to(platform_log_sink_t sink);
