@@ -277,8 +277,9 @@ static void api_log_drop(api_private_t *core, api_peer_t *peer) {
     api_log(core, API_LOG_WARN, "Peer %p tx queue full, frames are being dropped", peer->conn);
 }
 
-static void api_log_drops_end(api_private_t *core, api_peer_t *peer, const char *event) {
-    if(!peer->drop_is_open) return;
+static void api_log_drops_end(api_private_t *core, api_peer_t *peer, const char *event,
+                              uint8_t is_last) {
+    if(!peer->drop_is_open && !(peer->dropped && is_last)) return;
     api_log(core, API_LOG_WARN, "Peer %p %s, frames dropped: %lu", peer->conn, event,
             (unsigned long)peer->dropped);
     peer->drop_is_open = 0;
@@ -314,7 +315,7 @@ static uint8_t api_send_frame(api_private_t *core, api_peer_t *peer,
         slot = &(*slot)->next;
         queued++;
     }
-    if(queued == 0) api_log_drops_end(core, peer, "reads again");
+    if(queued == 0) api_log_drops_end(core, peer, "reads again", 0);
     if(queued >= API_TX_QUEUE_MAX) {
         if(droppable) {
             api_log_drop(core, peer);
@@ -748,7 +749,7 @@ static void api_peer_close(api_private_t *core, const void *conn) {
     api_lock(core);
     api_peer_t *peer = api_peer_find(core, conn);
     if(peer != NULL) {
-        api_log_drops_end(core, peer, "closed");
+        api_log_drops_end(core, peer, "closed", 1);
         peer->closed = 1;
         linked_list_unlink(linked_list_item(peer));
         linked_list_insert_last(&core->dead_peers, linked_list_item(peer));

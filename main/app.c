@@ -189,6 +189,10 @@ void app_main(void)
      * передаёт его обратно в каждый системный вызов. */
     app_api_system.context = &app_context;
 
+    platform_restart_init();
+    logger_init();
+    platform_log_copy_to(logger_write);
+
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -199,13 +203,9 @@ void app_main(void)
 #if CONFIG_WIFI_AP_ENABLE
     /* The default softAP secret is derived from the MAC, so it has to be
      * discoverable: printed here and shown on /config.html. */
-    ESP_LOGI(TAG, "SoftAP '%s' password '%s'",
+    platform_log_only_to_console("SoftAP '%s' password '%s'\n",
              app_context.ap_cnf.ap.ssid, app_context.ap_cnf.ap.password);
 #endif
-
-    platform_restart_init();
-    logger_init();
-    platform_log_copy_to(logger_write);
 
     if (CONFIG_GW_LED_GPIO >= 0) {
         gpio_reset_pin(CONFIG_GW_LED_GPIO);
@@ -329,7 +329,7 @@ void app_main(void)
             ESP_LOGE("app", "can't run ws_uart task: %s", esp_err_to_name(ret));
 
         if (ws_modbus_run(&app_context) != ESP_OK)
-            LOGI("app", "can't run ws_modbus tasks");
+            ESP_LOGE("app", "can't run ws_modbus tasks");
 
         if (api_sys_run(&app_context) != ESP_OK)
             ESP_LOGE("app", "can't run system api task");
@@ -337,9 +337,9 @@ void app_main(void)
         ESP_LOGE(TAG, "API cores not started, services left down");
     }
 
+    health_log_restart_reason();
     platform_task_create(service_task, "service", SERVICE_TASK_STACK, NULL,
                          SERVICE_TASK_PRIO);
-    health_log_restart_reason();
     logger_start();
 
     uint32_t led_tick = 0;

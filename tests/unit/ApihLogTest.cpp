@@ -75,12 +75,32 @@ TEST(ApihLog, FullHistoryInParts) {
     for (uint32_t i = 0; i < part / 3; i++) b64 += "QUFB";
     for (uint32_t i = 0; i < LOG_BUFFER_SIZE / part; i++) {
         const char *more = (i + 1 < LOG_BUFFER_SIZE / part) ? ",\"MORE\":1" : "";
+        if (i) {
+            system_stub_advance_time(1000);
+            api_worker(api);
+        }
         ws_transport_stub_complete_pending(conn, TRANSPORT_OK);
         CHECK(last_sent()
               == "{\"ARG\":{\"POS\":" + std::to_string(5 + i * part) + ",\"LOG\":\"" + b64
               + "QQ==\"" + more + "},\"FID\":\"sys.log\",\"SID\":\"0x00000007\"}");
     }
     ws_transport_stub_complete_pending(conn, TRANSPORT_OK);
+    LONGS_EQUAL(0, ws_transport_stub_pending_count(conn));
+}
+
+TEST(ApihLog, HistoryWaitsForRoomInQueue) {
+    log("old\n");
+    ws_transport_stub_set_deferred(conn, 1);
+    for (int i = 0; i < 8; i++) client_sends("{\"FID\":\"no.such\",\"SID\":1,\"ARG\":{}}");
+    subscribe();
+    for (int i = 0; i < 8; i++) ws_transport_stub_complete_pending(conn, TRANSPORT_OK);
+    LONGS_EQUAL(0, ws_transport_stub_pending_count(conn));
+    system_stub_advance_time(1000);
+    api_worker(api);
+    CHECK(last_sent() == HISTORY("0", "b2xkCg=="));
+    ws_transport_stub_complete_pending(conn, TRANSPORT_OK);
+    system_stub_advance_time(1000);
+    api_worker(api);
     LONGS_EQUAL(0, ws_transport_stub_pending_count(conn));
 }
 

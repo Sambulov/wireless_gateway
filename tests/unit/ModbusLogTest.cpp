@@ -206,6 +206,20 @@ TEST(ModbusLog, MoreDevicesThanPlacesStillLogged) {
         system_stub_log_clear();
         request(3, 2, (uint8_t)address);
         result((uint8_t)address, 0x83, 0x0B);
-        STRCMP_CONTAINS("молчит", system_stub_log_text());
+        if (address <= MODBUS_LOG_DEVICES + 1)
+            STRCMP_CONTAINS("молчит", system_stub_log_text());
+        else
+            STRCMP_EQUAL("", system_stub_log_text());
     }
+}
+
+TEST(ModbusLog, ScanOfDeadAddressesDoesNotFlood) {
+    uint32_t before = system_stub_log_w_count();
+    for (int address = 1; address <= 247; address++) {
+        request(3, 2, (uint8_t)address);
+        result((uint8_t)address, 0x83, 0x0B);
+        system_stub_advance_time(100);
+    }
+    CHECK(system_stub_log_w_count() - before <= MODBUS_LOG_DEVICES + 1 + 247 * 100 / LOG_LIMIT_PERIOD_MS);
+    STRCMP_CONTAINS("раз у других приборов", system_stub_log_text());
 }

@@ -41,6 +41,8 @@ typedef struct {
     uint32_t period_requests;
     uint32_t period_failures;
     log_limit_t rejected_limit;
+    log_limit_t crowded_limit;
+    uint8_t is_crowded;
     modbus_log_device_t *device;
     modbus_log_device_t devices[MODBUS_LOG_DEVICES];
 } modbus_log_t;

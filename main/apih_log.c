@@ -41,41 +41,40 @@ static void send_to_subscribers(void *ctx, uint32_t position, const char *text, 
         api_call_group_response(ctx, ESP_WS_API_SYS_LOG, arg, arg_len);
 }
 
-static uint8_t send_history(void *call) {
-    char *text = malloc(HISTORY_CHUNK_SIZE);
+static void *history_from(uint32_t position) {
+    return (void *)((uintptr_t)position + 1);
+}
+
+static void send_history_part(void *call, void **context) {
+    uint32_t position = (uint32_t)((uintptr_t)*context - 1);
     uint32_t end = log_buffer_end();
-    uint32_t position = 0;
-    uint8_t ok = text != NULL;
+    char *text = malloc(HISTORY_CHUNK_SIZE);
     uint32_t arg_len;
     uint32_t len;
     char *arg;
 
-    if (!ok)
-        return 0;
-    do {
-        len = log_buffer_read(&position, text, HISTORY_CHUNK_SIZE);
-        arg = build_log_response(position - len, text, len, position < end, &arg_len);
-        ok = arg && api_call_send_response(call, arg, arg_len);
-    } while (ok && position < end);
+    if (!text)
+        return;
+    len = log_buffer_read(&position, text, HISTORY_CHUNK_SIZE);
+    arg = build_log_response(position - len, text, len, position < end, &arg_len);
     free(text);
-    return ok;
+    if (arg && api_call_send_response(call, arg, arg_len))
+        *context = position < end ? history_from(position) : NULL;
 }
 
 static uint8_t sys_log_handler(void *call, void **context, uint8_t *data, uint32_t data_len) {
-    (void)context;
     if (!call)
         return HDL_FALSE;
-    if (!data)
-        return HDL_TRUE;
-    if (!data_len) {
+    if (data && !data_len) {
         api_call_send_status(call, API_CALL_STATUS_COMPLETE);
         return HDL_FALSE;
     }
-    api_call_send_status(call, API_CALL_STATUS_EXECUTING);
-    if (!send_history(call)) {
-        api_call_send_status(call, API_CALL_ERROR_STATUS_NO_MEM);
-        return HDL_FALSE;
+    if (data) {
+        api_call_send_status(call, API_CALL_STATUS_EXECUTING);
+        *context = history_from(0);
     }
+    if (*context)
+        send_history_part(call, context);
     return HDL_TRUE;
 }
 

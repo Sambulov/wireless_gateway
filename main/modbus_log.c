@@ -19,6 +19,7 @@ static modbus_log_device_t *device_of(modbus_log_t *log, uint8_t address) {
     modbus_log_device_t *free_place = NULL;
     uint32_t i;
 
+    log->is_crowded = 0;
     for (i = 0; i < MODBUS_LOG_DEVICES; i++) {
         if (log->devices[i].used && log->devices[i].address == address)
             return &log->devices[i];
@@ -29,8 +30,10 @@ static modbus_log_device_t *device_of(modbus_log_t *log, uint8_t address) {
         if (!log->devices[i].failures_in_row)
             free_place = &log->devices[i];
     }
-    if (!free_place)
+    if (!free_place) {
         free_place = &log->devices[address % MODBUS_LOG_DEVICES];
+        log->is_crowded = 1;
+    }
     memset(free_place, 0, sizeof(*free_place));
     free_place->used = 1;
     free_place->address = address;
@@ -39,15 +42,21 @@ static modbus_log_device_t *device_of(modbus_log_t *log, uint8_t address) {
 
 static void report(modbus_log_t *log, modbus_fault_t fault, const char *fmt, ...) {
     char text[200];
-    char repeats[48] = "";
+    char repeats[80] = "";
+    uint32_t skipped_others = 0;
     uint32_t skipped;
     va_list args;
 
+    if (log->is_crowded && !log_limit_pass(&log->crowded_limit, now_ms(), &skipped_others))
+        return;
     if (!log_limit_pass(&log->device->limits[fault], now_ms(), &skipped))
         return;
     va_start(args, fmt);
     vsnprintf(text, sizeof(text), fmt, args);
     va_end(args);
+    if (skipped_others)
+        snprintf(repeats, sizeof(repeats), " (и ещё %lu раз у других приборов)",
+                 (unsigned long)skipped_others);
     if (skipped)
         snprintf(repeats, sizeof(repeats), " (и ещё %lu раз)", (unsigned long)skipped);
     platform_log_w(LOG_TAG, "uart%d: %s%s", log->port, text, repeats);

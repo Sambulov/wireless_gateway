@@ -167,6 +167,14 @@ static void write_only_to_sink(char level, const char *tag, const char *fmt, va_
     xSemaphoreGive(log_line_mutex);
 }
 
+void platform_log_only_to_console(const char *fmt, ...) {
+    va_list args;
+
+    va_start(args, fmt);
+    (log_console ? log_console : vprintf)(fmt, args);
+    va_end(args);
+}
+
 void platform_log_only_to_sink(char level, const char *tag, const char *fmt, ...) {
     va_list args;
 

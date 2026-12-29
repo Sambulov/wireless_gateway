@@ -75,5 +75,6 @@ void platform_restart_info(platform_restart_t *out);
 
 typedef void (*platform_log_sink_t)(const char *text, uint32_t len);
 void platform_log_copy_to(platform_log_sink_t sink);
+void platform_log_only_to_console(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void platform_log_only_to_sink(char level, const char *tag, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));

@@ -13,6 +13,7 @@
 #include "CodeLib.h"          /* кольцо приёма — CodeLibrary/CL/SegmentedRing */
 
 #include "gw_log.h"
+#include "log_limit.h"
 
 typedef struct {
     __linked_list_object__
@@ -187,18 +188,16 @@ static void uart_event_on_rx(void *event_trigger, void *sender, void *context) {
     }
     platform_mutex_give(buf_desc->lock);
 
-    /* О потере пишем не чаще раза в секунду: иначе печать усиливает потери. */
     if(taken < sz && uart_rx_has_reader(buf_desc->port)) {
-        static uint32_t lost_ms[UART_PORTS];
+        static log_limit_t limit[UART_PORTS];
         static uint32_t lost_bytes[UART_PORTS];
+        uint32_t skipped;
+
         lost_bytes[buf_desc->port] += (uint32_t)(sz - taken);
-        uint32_t now = platform_ticks_to_ms(platform_tick());
-        if ((now - lost_ms[buf_desc->port]) >= 1000) {
-            LOGI(TAG, "UART rx: кольцо полно, потеряно %lu байт за %lu мс\n",
-                 (unsigned long)lost_bytes[buf_desc->port],
-                 (unsigned long)(now - lost_ms[buf_desc->port]));
+        if (log_limit_pass(&limit[buf_desc->port], platform_ticks_to_ms(platform_tick()), &skipped)) {
+            LOGI(TAG, "uart%u: кольцо приёма полно, потеряно %lu байт", buf_desc->port,
+                 (unsigned long)lost_bytes[buf_desc->port]);
             lost_bytes[buf_desc->port] = 0;
-            lost_ms[buf_desc->port] = now;
         }
     }
 }
@@ -410,6 +409,9 @@ static uint8_t parse_uart_params(const uint8_t *data, size_t len,
  * буферы base64 и снимок куска ни с кем не делятся. */
 static uint8_t uart_rx_flush(uart_handler_ctx_t *hc)
 {
+	static log_limit_t busy_limit[UART_PORTS];
+	static log_limit_t lost_limit[UART_PORTS];
+	uint32_t skipped;
 	uart_subscription_context_t *ctx = &uart_context[hc->port];
 	const int port = hc->port;
 
@@ -562,15 +564,18 @@ static uint8_t uart_rx_flush(uart_handler_ctx_t *hc)
 			/* Транспорт занят: кадр остаётся в буфере порта, повторим тактом. */
 			uart_rx_pending[port]      = 1;
 			uart_rx_pending_tick[port] = platform_tick();
-			LOGI(TAG, "UART rx: транспорт занят, кадр (%u Б) отложен\n", (unsigned)flen);
+			if (log_limit_pass(&busy_limit[port], platform_ticks_to_ms(platform_tick()), &skipped))
+				LOGI(TAG, "uart%d: транспорт занят, кадр приёма отложен, до этого раз: %lu",
+				     port, (unsigned long)skipped);
 		} else {
 			/* Темп закрываем ТОЛЬКО по факту приёма транспортом. */
 			uart_rx_frame_tick[port] = platform_tick();
 			uart_rx_frame_sent[port] = 1;
 		}
 
-		if (lost)
-			LOGI(TAG, "UART rx: приём терялся, клиенту сообщено\n");
+		if (lost && log_limit_pass(&lost_limit[port], platform_ticks_to_ms(platform_tick()), &skipped))
+			LOGI(TAG, "uart%d: приём терялся, клиенту сообщено, до этого раз: %lu",
+			     port, (unsigned long)skipped);
 
 		/* Уперлись в предел кадра — в кольце ещё есть данные, ждать темпа нельзя. */
 		if (!frame_full)
