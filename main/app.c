@@ -137,18 +137,14 @@ static void service_task(void *param)
  *
  * Набор путей у объектов всех интерфейсов один. Прошивки по HTTP нет: маршрута
  * /update нет ни в одном объекте, его заменила служба sys.fw.* (apih_fw.c) на
- * AP-ядре. Вшитая страница конфигурации (/config, /config.html) в объекте
- * станции не регистрируется вовсе: маршрута там нет, запрос попадает в общий
- * обработчик файлов, то есть означает обычный путь файловой системы.
+ * AP-ядре.
  *
  * Порядок важен: частные пути — до общего обработчика-ловушки, иначе он
  * ответил бы за них. */
-static void register_pages(web_server_t *srv, uint8_t with_config_page) {
+static void register_pages(web_server_t *srv) {
     web_server_register_uri(srv, &modbus_alias);
-    if (with_config_page) {
-        web_server_register_uri(srv, &config_page);
-        web_server_register_uri(srv, &config_page_html);
-    }
+    web_server_register_uri(srv, &config_page);
+    web_server_register_uri(srv, &config_page_html);
     web_server_register_uri(srv, &file_server);
 }
 
@@ -282,12 +278,10 @@ void app_main(void)
         ESP_LOGE(TAG, "Веб-сервер станции не поднялся");
 
     LOGI(TAG, "Registering URI handlers");
-    /* Страницы и файлы — в объект каждого интерфейса (см. register_pages);
-     * вшитая страница конфигурации — только в объект точки доступа. */
-    register_pages(app_context.web_ap, 1);
-    register_pages(app_context.web_sta, 0);
+    register_pages(app_context.web_ap);
+    register_pages(app_context.web_sta);
 #ifdef CONFIG_QEMU_BUILD
-    register_pages(app_context.web_eth, 0);
+    register_pages(app_context.web_eth);
 #endif
     log_web_resources();
 

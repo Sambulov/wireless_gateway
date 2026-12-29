@@ -184,8 +184,6 @@ httpd_uri_t modbus_alias = {
     .is_websocket = false
 };
 
-/* Вшитая страница конфигурации: /config и /config.html. Её отдаёт только объект
- * точки доступа (main/app.c). */
 httpd_uri_t config_page = {
     .uri       = "/config",
     .method    = HTTP_GET,

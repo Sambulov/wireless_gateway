@@ -67,3 +67,16 @@ async def test_old_firmware_without_method(config_page_on_test_gateway, gw):
     await req.status(0x8000000E)
     await config.wait_for_timeout(200)
     assert await rows(config) == []
+
+
+async def test_settings_locked_when_opened_from_network(config_page_on_test_gateway, gw):
+    config = config_page_on_test_gateway
+    await config.goto(gw.url("config.html"))
+    req = await gw.expect("sys.info")
+    await req.respond({"STA": "0x00000000", "FROM_AP": False, "CAN_CONFIGURE": False,
+                       "AP_SSID": "WG-1", "AP_IP": "192.168.4.1", "UPTIME": 5})
+    await config.wait_for_function("document.getElementById('i-uptime').textContent === '5 с'")
+    for locked in ("sta-save", "ap-save", "fw-upload", "sta-pass", "ap-pass", "sta-mac"):
+        assert await config.is_disabled("#" + locked), locked
+    assert await config.is_enabled("#reboot")
+    assert "http://192.168.4.1/config" in await config.get_attribute("#access-icon", "title")
