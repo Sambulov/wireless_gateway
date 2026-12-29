@@ -14,7 +14,12 @@
     header h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .5px; }
     #state { color: #aab4c8; }
     #state.err { color: #f87171; }
-    main { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px; }
+    main { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; padding: 16px; }
+    #pages { flex: 1 1 280px; display: flex; flex-wrap: wrap; gap: 16px; }
+    #system { flex: 0 0 280px; display: flex; flex-direction: column; gap: 12px; }
+    #system[hidden] { display: none; }
+    #system h2 { margin: 0; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .8px; color: #6b7280; }
+    #system a.page { flex: none; }
     a.page {
         flex: 0 1 280px; display: block; padding: 14px 16px; border-radius: 10px; background: #fff;
         box-shadow: 0 2px 10px rgba(0,0,0,.08); color: inherit; text-decoration: none;
@@ -29,7 +34,10 @@
     <h1>Шлюз — страницы прибора</h1>
     <span id="state">ищем страницы…</span>
 </header>
-<main id="pages"></main>
+<main>
+    <div id="pages"></div>
+    <section id="system" hidden><h2>Система</h2></section>
+</main>
 
 <script src="gateway_url.js"></script>
 <script src="home.js"></script>
@@ -96,10 +104,15 @@
         return res.text();
     }
 
+    const LOG_PAGE = '/log.html';
+
     function render({ pages, config, error }) {
         const list = config ? [...pages, config] : pages;
-        const box = document.getElementById('pages');
+        const system = document.getElementById('system');
         for (const p of list) {
+            const isSystem = p === config || p.path === LOG_PAGE;
+            const box = isSystem ? system : document.getElementById('pages');
+            if (isSystem) system.hidden = false;
             const a = document.createElement('a');
             a.className = 'page';
             a.href = p.path + location.search;      /* ?gw= — тот же шлюз и на открытой странице */
