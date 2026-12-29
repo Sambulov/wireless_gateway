@@ -34,7 +34,7 @@
 #define GW_LOG_LINK GW_LOG_ALL
 #endif
 #ifndef GW_LOG_WS
-#define GW_LOG_WS GW_LOG_ALL
+#define GW_LOG_WS 1
 #endif
 #ifndef GW_LOG_HTTP
 #define GW_LOG_HTTP GW_LOG_ALL

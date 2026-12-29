@@ -92,6 +92,7 @@ struct api_peer {
     uint32_t calls;                   /* сколько дескрипторов ссылается на пир */
     uint8_t  tx_busy;                 /* голова очереди у транспорта */
     uint8_t  closed;                  /* соединения уже нет: ждёт уборки */
+    uint32_t dropped_in_row;
 };
 
 /* ── Состояние ядра ──────────────────────────────────────────────────────── */
@@ -288,9 +289,15 @@ static uint8_t api_send_frame(api_private_t *core, api_peer_t *peer,
         slot = &(*slot)->next;
         queued++;
     }
+    if((queued == 0) && peer->dropped_in_row) {
+        api_log(core, API_LOG_WARN, "Peer %p reads again, frames dropped: %lu", peer->conn,
+                (unsigned long)peer->dropped_in_row);
+        peer->dropped_in_row = 0;
+    }
     if(queued >= API_TX_QUEUE_MAX) {
         if(droppable) {
-            api_log(core, API_LOG_WARN, "Peer %p tx queue full, frame dropped", peer->conn);
+            if(peer->dropped_in_row++ == 0)
+                api_log(core, API_LOG_WARN, "Peer %p tx queue full, frames are being dropped", peer->conn);
             api_frame_release(frame);
             return HDL_FALSE;
         }

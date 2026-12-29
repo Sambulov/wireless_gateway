@@ -34,6 +34,9 @@ void     system_stub_advance_time(uint32_t delta_ms);
 int      system_stub_task_created_count(void);
 uint32_t system_stub_log_i_count(void);
 uint32_t system_stub_log_w_count(void);
+const char *system_stub_log_text(void);
+void     system_stub_log_clear(void);
+void     system_stub_set_restart(const platform_restart_t *restart);
 /* Сколько раз ядро (или сервис) брало мьютекс через стаб: проверка «ядро не
  * работает без мьютекса» опирается на этот счётчик. */
 uint32_t system_stub_mutex_takes(void);

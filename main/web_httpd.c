@@ -344,7 +344,7 @@ static void port_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data) {
     switch (event_id) {
         case HTTP_SERVER_EVENT_ERROR:      /* httpd_err_code_t */
-            ESP_LOGW(TAG, "error: '%08lx'", (unsigned long)(uintptr_t)event_data);
+            ESP_LOGW(TAG, "httpd error %d", (int)*(const httpd_err_code_t *)event_data);
             break;
         case HTTP_SERVER_EVENT_START:
             LOGI(TAG, "started");

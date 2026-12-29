@@ -4,6 +4,7 @@
 #include "app.h"
 #include "cpu_load.h"
 #include "logger.h"
+#include "health_log.h"
 #include "platform.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
@@ -130,6 +131,7 @@ static void service_task(void *param)
     for (;;) {
         cpu_load_sample();
         service_log_status();
+        health_log_low_stacks();
         platform_delay_ms(SERVICE_TASK_PERIOD_MS);
     }
 }
@@ -213,6 +215,7 @@ void app_main(void)
 
     logger_init();
     platform_log_copy_to(logger_write);
+    health_log_restart_reason();
 
     if (CONFIG_GW_LED_GPIO >= 0) {
         gpio_reset_pin(CONFIG_GW_LED_GPIO);

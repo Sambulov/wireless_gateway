@@ -2,10 +2,13 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include <esp_ipc.h>
+#include <esp_system.h>
+#include <esp_attr.h>
 #include <esp_log.h>
 
 platform_mutex_t platform_mutex_create(void) {
@@ -92,14 +95,12 @@ uint32_t platform_task_list(platform_task_info_t *out, uint32_t max, uint32_t *t
 }
 
 static void platform_log_write(esp_log_level_t level, const char *tag, const char *fmt, va_list args) {
-    char buf[160];
+    char buf[240];
     int len = vsnprintf(buf, sizeof(buf), fmt, args);
     if(len < 0) return;
-    if((size_t)len >= sizeof(buf) - 1)
-        len = sizeof(buf) - 2; /* leave room for '\n' + '\0' */
-    buf[len]     = '\n';
-    buf[len + 1] = '\0';
-    esp_log_write(level, tag, "%s", buf);
+    if((size_t)len >= sizeof(buf)) len = sizeof(buf) - 1;
+    while((len > 0) && (buf[len - 1] == '\n')) buf[--len] = '\0';
+    ESP_LOG_LEVEL(level, tag, "%s", buf);
 }
 
 void platform_log_i(const char *tag, const char *fmt, ...) {
@@ -160,4 +161,54 @@ void platform_log_copy_to(platform_log_sink_t sink) {
     log_sink = sink;
     log_console = vprintf;
     log_console = esp_log_set_vprintf(log_to_console_and_sink);
+}
+
+#define OVERFLOW_MARK 0x57AC0F10u
+
+static RTC_NOINIT_ATTR uint32_t overflow_mark;
+static RTC_NOINIT_ATTR char overflow_task[PLATFORM_TASK_NAME_SIZE];
+
+void vApplicationStackOverflowHook(TaskHandle_t task, char *name) {
+    char text[64] = "stack overflow in task ";
+
+    (void)task;
+    strlcpy(overflow_task, name, sizeof(overflow_task));
+    overflow_mark = OVERFLOW_MARK;
+    strlcat(text, name, sizeof(text));
+    esp_system_abort(text);
+}
+
+void platform_restart_info(platform_restart_t *out) {
+    static const struct {
+        esp_reset_reason_t code;
+        uint8_t is_failure;
+        const char *text;
+    } reasons[] = {
+        { ESP_RST_POWERON,    0, "включение питания" },
+        { ESP_RST_EXT,        0, "сброс кнопкой или выводом" },
+        { ESP_RST_SW,         0, "программная перезагрузка" },
+        { ESP_RST_USB,        0, "сброс по USB" },
+        { ESP_RST_JTAG,       0, "сброс отладчиком" },
+        { ESP_RST_DEEPSLEEP,  0, "выход из сна" },
+        { ESP_RST_PANIC,      1, "авария программы (panic)" },
+        { ESP_RST_INT_WDT,    1, "сторож прерываний" },
+        { ESP_RST_TASK_WDT,   1, "сторож задач" },
+        { ESP_RST_WDT,        1, "аппаратный сторож" },
+        { ESP_RST_BROWNOUT,   1, "просадка питания" },
+        { ESP_RST_PWR_GLITCH, 1, "помеха по питанию" },
+        { ESP_RST_CPU_LOCKUP, 1, "двойная авария процессора" },
+    };
+    esp_reset_reason_t code = esp_reset_reason();
+
+    memset(out, 0, sizeof(*out));
+    out->reason = "причина неизвестна";
+    for (size_t i = 0; i < sizeof(reasons) / sizeof(reasons[0]); i++) {
+        if (reasons[i].code == code) {
+            out->reason = reasons[i].text;
+            out->is_failure = reasons[i].is_failure;
+        }
+    }
+    if (code == ESP_RST_PANIC && overflow_mark == OVERFLOW_MARK)
+        strlcpy(out->overflowed_task, overflow_task, sizeof(out->overflowed_task));
+    overflow_mark = 0;
 }

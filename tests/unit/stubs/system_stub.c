@@ -3,6 +3,7 @@
 #include "esp_err.h"
 #include "system_stub.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -201,8 +202,31 @@ int system_stub_task_created_count(void) { return stub_task_created_count; }
 static uint32_t stub_log_i_count;
 static uint32_t stub_log_w_count;
 
+static char stub_log_text[8192];
+
+static void stub_log_append(char level, const char *fmt, va_list args) {
+    size_t used = strlen(stub_log_text);
+    int n = snprintf(stub_log_text + used, sizeof(stub_log_text) - used, "%c ", level);
+    used += (size_t)n;
+    if (used + 1 >= sizeof(stub_log_text)) return;
+    vsnprintf(stub_log_text + used, sizeof(stub_log_text) - used, fmt, args);
+    used = strlen(stub_log_text);
+    if (used + 1 < sizeof(stub_log_text)) strcpy(stub_log_text + used, "\n");
+}
+
+const char *system_stub_log_text(void) { return stub_log_text; }
+void system_stub_log_clear(void) { stub_log_text[0] = '\0'; }
+
+static platform_restart_t stub_restart = { .reason = "" };
+void system_stub_set_restart(const platform_restart_t *restart) { stub_restart = *restart; }
+void platform_restart_info(platform_restart_t *out) { *out = stub_restart; }
+
 void platform_log_i(const char *tag, const char *fmt, ...) {
-    (void)tag; (void)fmt;
+    va_list args;
+    (void)tag;
+    va_start(args, fmt);
+    stub_log_append('I', fmt, args);
+    va_end(args);
     stub_log_i_count++;
 }
 
@@ -211,7 +235,11 @@ void platform_log_d(const char *tag, const char *fmt, ...) {
 }
 
 void platform_log_w(const char *tag, const char *fmt, ...) {
-    (void)tag; (void)fmt;
+    va_list args;
+    (void)tag;
+    va_start(args, fmt);
+    stub_log_append('W', fmt, args);
+    va_end(args);
     stub_log_w_count++;
 }
 
@@ -272,6 +300,7 @@ const api_system_t *system_stub_api_system(void) {
 /* ── Reset ────────────────────────────────────────────────────────────── */
 
 void system_stub_reset(void) {
+    system_stub_log_clear();
     stub_last_delay         = 0;
     stub_free_all();
     stub_time               = 0;

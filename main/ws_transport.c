@@ -116,6 +116,11 @@ typedef struct {
      * ещё наша WS-сессия. Номер fd переиспользуется, и запись/закрытие «по fd» из
      * чужой задачи могли ударить по живому клиенту или по сокету страницы. */
     ws_peer_t peer;
+    uint32_t opened_at;
+    uint32_t received_count;
+    uint32_t sent_count;
+    const char *close_reason;
+    uint16_t close_code;
 } ws_transport_conn_t;
 
 /* Предел отложенного кадра на соединение: кадр потока — до ~2,7 КБ base64,
@@ -137,6 +142,7 @@ typedef struct {
  * Сессия жива и через это время — просит такт. Раньше нельзя: просьб стало бы две, а
  * вторая может закрыть нового клиента в том же слоте. */
 #define WS_CLOSE_GRACE_MS 1000u
+#define WS_CLOSE_NO_CODE 1005u
 /* Сколько принятых сообщений разбираем за один такт транспорта. */
 #define WS_DELIVER_PER_CYCLE 8
 
@@ -370,9 +376,24 @@ static int conn_list_count(ws_transport_module_t *m) {
 }
 
 /* free_ctx у httpd принимает void*, поэтому обёртка над типизированным дескриптором. */
+static void log_session_end(const ws_transport_conn_t *conn) {
+    uint32_t lived_s = platform_ticks_to_ms(platform_tick() - conn->opened_at) / 1000;
+
+    if(conn->close_code)
+        LOGI("ws", "fd=%d закрыт клиентом, код %u; %lu с, принято %lu, отправлено %lu",
+             conn->fd, conn->close_code, (unsigned long)lived_s,
+             (unsigned long)conn->received_count, (unsigned long)conn->sent_count);
+    else
+        ESP_LOGW("ws", "fd=%d оборван: %s; %lu с, принято %lu, отправлено %lu", conn->fd,
+                 conn->close_reason ? conn->close_reason : "соединение пропало без CLOSE",
+                 (unsigned long)lived_s, (unsigned long)conn->received_count,
+                 (unsigned long)conn->sent_count);
+}
+
 static void session_free_ctx(void *ctx) {
     ws_transport_conn_t *conn = (ws_transport_conn_t *)ctx;
     if(conn == NULL) return;
+    log_session_end(conn);
     event_unsubscribe(&conn->delegate);
     conn_list_remove(conn->module, conn);
     /* Состояние кадра — под тем же замком, что у такта, который может прямо
@@ -532,6 +553,7 @@ static void conn_close_session(ws_transport_conn_t *conn, const char *reason) {
         return;
     }
     conn->tx_dead = 1;
+    conn->close_reason = reason;
     if(!conn->close_wanted) {                     /* после CLOSE просит httpd */
         conn->close_wanted = 1;
         conn->close_at = platform_tick();
@@ -630,6 +652,7 @@ static uint8_t ws_conn_flush_once(ws_transport_module_t *m, ws_transport_conn_t 
         conn_close_session(conn, "клиент не принимает кадр");
         return 0;
     }
+    if(do_complete || do_mode2_done || do_offer) conn->sent_count++;
     if(do_complete) {
         transport_event_trigger_t ev = { .event = TRANSPORT_TRANSFER_COMPLETE };
         ev.data.ptr    = done_ptr;
@@ -1010,6 +1033,7 @@ static esp_err_t deliver_message(ws_transport_conn_t *conn) {
     m->recv_tail   = rec;
     m->recv_bytes += rec->len + 1;
     platform_mutex_give(m->recv_lock);
+    conn->received_count++;
 
     drop_message(conn);
     return ESP_OK;
@@ -1069,6 +1093,8 @@ static esp_err_t ws_httpd_control_frame(ws_transport_conn_t *conn, httpd_req_t *
         ws_out_ctrl_stage(&conn->out, opcode, payload, f->len, platform_tick());
         if(opcode == 0x8) {
             conn->close_wanted = 1;
+            conn->close_code = (f->len >= 2) ? (uint16_t)((payload[0] << 8) | payload[1])
+                                             : WS_CLOSE_NO_CODE;
             conn->close_at = platform_tick() + platform_ms_to_ticks(WS_CLOSE_GRACE_MS);
         }
         platform_mutex_give(ws_frame_lock);
@@ -1217,6 +1243,7 @@ static ws_transport_conn_t *conn_open(httpd_req_t *req, int fd) {
     /* Запоминаем адрес КЛИЕНТА: по нему потом видно, что fd всё ещё наш. До подписки и
      * списка: без адреса такт счёл бы сокет чужим и не закрыл бы его при обрыве линка. */
     peer_of(fd, &conn->peer);
+    conn->opened_at = platform_tick();
     net_link_subscribe(fd, &conn->delegate);
     conn_list_add(module, conn);
 

@@ -64,6 +64,9 @@ C_SRCS := \
     apih_log.c \
     log_buffer.c \
     logger.c \
+    log_limit.c \
+    modbus_log.c \
+    health_log.c \
     fs_store_stub.c \
     apih_modbus.c \
     ModBus.c \
@@ -101,6 +104,9 @@ CPP_SRCS := \
     CpuLoadTest.cpp \
     LogBufferTest.cpp \
     LoggerTest.cpp \
+    LogLimitTest.cpp \
+    ModbusLogTest.cpp \
+    HealthLogTest.cpp \
     ApihLogTest.cpp \
     ApihModbusTest.cpp \
     WebIfacePolicyTest.cpp \

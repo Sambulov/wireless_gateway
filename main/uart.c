@@ -8,6 +8,8 @@
 #include "app.h"
 #include "uart.h"
 #include "uart_pins.h"
+#include "log_limit.h"
+#include "hal/uart_ll.h"
 #include "uart_rx_pump.h"
 
 #define GW_LOG_MODULE GW_LOG_UART
@@ -174,6 +176,28 @@ static const uart_rx_pump_ops_t uart_pump_ops = {
 
 static uart_rx_pump_t uart_pump[3];
 
+typedef enum {
+    LINE_ERROR_BREAK,
+    LINE_ERROR_PARITY,
+    LINE_ERROR_FRAME,
+    LINE_ERROR_COUNT,
+} line_error_t;
+
+static void report_line_error(int port, line_error_t error) {
+    static const char *const text[LINE_ERROR_COUNT] = {
+        [LINE_ERROR_BREAK]  = "линия долго в нуле (обрыв, замыкание или перепутаны A и B)",
+        [LINE_ERROR_PARITY] = "ошибка чётности (помеха или другая чётность у прибора)",
+        [LINE_ERROR_FRAME]  = "ошибка кадра (помеха или другая скорость у прибора)",
+    };
+    static log_limit_t limits[3][LINE_ERROR_COUNT];
+    uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    uint32_t skipped;
+
+    if (log_limit_pass(&limits[port][error], now, &skipped))
+        ESP_LOGW("uart", "uart%d: %s, до этого пропущено сообщений %lu", port, text[error],
+                 (unsigned long)skipped);
+}
+
 static void uart_event_task(void *pvParameters) {
     uart_event_t event;
     gw_uart_private_t *uart = (gw_uart_private_t *)pvParameters;
@@ -211,10 +235,13 @@ static void uart_event_task(void *pvParameters) {
             break;
         }
         case UART_BREAK:
+            report_line_error(uart->port, LINE_ERROR_BREAK);
             break;
         case UART_PARITY_ERR:
+            report_line_error(uart->port, LINE_ERROR_PARITY);
             break;
         case UART_FRAME_ERR:
+            report_line_error(uart->port, LINE_ERROR_FRAME);
             break;
         default:
             LOGI(TAG, "uart event type: %d", event.type);
@@ -414,6 +441,8 @@ uint8_t gw_uart_init(void *desc, gw_uart_port_t port, uint32_t buffer_size) {
     result = result && (uart_set_rx_full_threshold(uart->port, UART_RX_FULL_THRESHOLD) == ESP_OK);
     if (result)
         uart_set_always_rx_timeout(uart->port, true);
+    if (result)
+        uart_enable_intr_mask(uart->port, UART_INTR_FRAM_ERR);
     /* Стек задачи приёма: она только копирует принятое в кольцо сервиса и
      * поднимает событие — 3072 хватает с запасом.
      *

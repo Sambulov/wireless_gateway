@@ -64,5 +64,13 @@ void platform_log_i(const char *tag, const char *fmt, ...);
 void platform_log_d(const char *tag, const char *fmt, ...);
 void platform_log_w(const char *tag, const char *fmt, ...);
 
+typedef struct {
+    const char *reason;
+    uint8_t is_failure;
+    char overflowed_task[PLATFORM_TASK_NAME_SIZE];
+} platform_restart_t;
+
+void platform_restart_info(platform_restart_t *out);
+
 typedef void (*platform_log_sink_t)(const char *text, uint32_t len);
 void platform_log_copy_to(platform_log_sink_t sink);
