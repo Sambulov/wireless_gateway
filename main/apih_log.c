@@ -40,20 +40,21 @@ static void send_to_subscribers(void *ctx, uint32_t position, const char *text, 
         api_call_group_response(ctx, ESP_WS_API_SYS_LOG, arg, arg_len);
 }
 
-static void send_history(void *call) {
+static uint8_t send_history(void *call) {
     char *text = malloc(LOG_BUFFER_SIZE);
+    char *arg = NULL;
     uint32_t position = 0;
     uint32_t arg_len;
     uint32_t len;
-    char *arg;
 
-    if (!text)
-        return;
-    len = log_buffer_read(&position, text, LOG_BUFFER_SIZE);
-    arg = build_log_response(position - len, text, len, &arg_len);
-    if (arg)
-        api_call_send_response(call, arg, arg_len);
-    free(text);
+    if (text) {
+        len = log_buffer_read(&position, text, LOG_BUFFER_SIZE);
+        arg = build_log_response(position - len, text, len, &arg_len);
+        free(text);
+    }
+    if (!arg)
+        arg = build_log_response(0, NULL, 0, &arg_len);
+    return arg && api_call_send_response(call, arg, arg_len);
 }
 
 static uint8_t sys_log_handler(void *call, void **context, uint8_t *data, uint32_t data_len) {
@@ -67,7 +68,10 @@ static uint8_t sys_log_handler(void *call, void **context, uint8_t *data, uint32
         return HDL_FALSE;
     }
     api_call_send_status(call, API_CALL_STATUS_EXECUTING);
-    send_history(call);
+    if (!send_history(call)) {
+        api_call_send_status(call, API_CALL_ERROR_STATUS_NO_MEM);
+        return HDL_FALSE;
+    }
     return HDL_TRUE;
 }
 

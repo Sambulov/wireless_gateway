@@ -34,8 +34,8 @@ async def test_line_and_letter_split_between_chunks(page, gw):
     data = "E (1) app: ёж\nend".encode()
     cut = data.index("ё".encode()) + 1
     await req.respond(chunk(data[:1]))
-    await req.respond(chunk(data[1:cut], 1))
-    await req.respond(chunk(data[cut:], cut))
+    await gw.push("sys.log", chunk(data[1:cut], 1))
+    await gw.push("sys.log", chunk(data[cut:], cut))
     await page.wait_for_function("document.getElementById('log').textContent.endsWith('end')")
     assert await lines(page, 2) == [["E", "E (1) app: ёж"], ["", "end"]]
 
@@ -43,10 +43,10 @@ async def test_line_and_letter_split_between_chunks(page, gw):
 async def test_lost_bytes_and_clear(page, gw):
     req = await opened(page, gw)
     await req.respond(chunk("a\n", 100))
-    await req.respond(chunk("b\n", 114))
+    await gw.push("sys.log", chunk("b\n", 114))
     assert await lines(page, 3) == [["", "a"], ["note", "— пропущено 12 байт —"], ["", "b"]]
     await page.click("#clear")
-    await req.respond(chunk("b\n", 116))
+    await gw.push("sys.log", chunk("b\n", 116))
     assert await lines(page, 1) == [["", "b"]]
 
 
@@ -57,7 +57,7 @@ async def test_follow_can_be_switched_off(page, gw):
     at_bottom = "(e => e.scrollHeight - e.scrollTop - e.clientHeight < 2)(document.getElementById('log'))"
     assert await page.evaluate(at_bottom)
     await page.uncheck("#follow")
-    await req.respond(chunk("more\n" * 50, 1500))
+    await gw.push("sys.log", chunk("more\n" * 50, 1500))
     await lines(page, 350)
     assert not await page.evaluate(at_bottom)
 
@@ -74,15 +74,31 @@ async def test_reconnects_and_subscribes_again(page, gw):
         "a", "— связь восстановлена, дальше последние сообщения прибора —", "b"]
 
 
-async def test_overlap_with_history_not_repeated(page, gw):
+async def test_new_lines_wait_for_history(page, gw):
     await page.goto(gw.url("log.html"))
     req = await gw.expect("sys.log")
-    await req.respond(chunk("early\n", 4))
+    await gw.push("sys.log", chunk("early\n", 4))
     await req.status(1)
+    await gw.push("sys.log", chunk("next\n", 10))
     await req.respond(chunk("one\nearly\n"))
-    await req.respond(chunk("early\n", 4))
-    await req.respond(chunk("rly\nnew\n", 6))
-    assert [t for _, t in await lines(page, 3)] == ["one", "early", "new"]
+    await gw.push("sys.log", chunk("xt\nnew\n", 12))
+    assert [t for _, t in await lines(page, 4)] == ["one", "early", "next", "new"]
+
+
+async def test_history_left_out_is_noted(page, gw):
+    req = await opened(page, gw)
+    await req.respond(chunk(""))
+    await gw.push("sys.log", chunk("new\n", 500))
+    assert [t for _, t in await lines(page, 2)] == ["— пропущено 500 байт —", "new"]
+
+
+async def test_subscribes_again_when_device_has_no_memory(page, gw):
+    await page.goto(gw.url("log.html"))
+    await (await gw.expect("sys.log")).status(0x80000006)
+    again = await gw.expect("sys.log", timeout=5)
+    await again.status(1)
+    await again.respond(chunk("a\n"))
+    await page.wait_for_function("document.getElementById('log').textContent.endsWith('a')")
 
 
 async def test_old_firmware(page, gw):

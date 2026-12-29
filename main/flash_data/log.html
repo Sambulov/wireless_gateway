@@ -41,6 +41,7 @@
     const MAX_LINES = 5000;
     const RECONNECT_MS = 2000;
     const NO_HANDLER = '0x8000000e';
+    const NO_MEM = '0x80000006';
 
     const $ = id => document.getElementById(id);
     let unfinishedLine = null;
@@ -83,7 +84,6 @@
     function showChunk(arg, stream) {
         const bytes = Uint8Array.from(atob(arg.LOG), c => c.charCodeAt(0));
         const end = arg.POS + bytes.length;
-        if (stream.next === null) stream.next = arg.POS;
         if (arg.POS > stream.next) addNote(`— пропущено ${arg.POS - stream.next} байт —`);
         const fresh = bytes.subarray(Math.max(0, stream.next - arg.POS));
         stream.next = Math.max(stream.next, end);
@@ -95,7 +95,7 @@
 
     function connect() {
         const ws = new WebSocket(gatewayUrl(location));
-        const stream = { decoder: new TextDecoder(), next: null, subscribed: false };
+        const stream = { decoder: new TextDecoder(), next: 0, beforeHistory: [] };
         ws.onopen = () => {
             setState('Подключено', true);
             if (connectedBefore) addNote('— связь восстановлена, дальше последние сообщения прибора —');
@@ -110,9 +110,21 @@
             let msg;
             try { msg = JSON.parse(ev.data); } catch (e) { return; }
             if (!msg || msg.FID !== 'sys.log') return;
-            if (String(msg.STA).toLowerCase() === NO_HANDLER) setState('Прошивка без журнала', false);
-            if (msg.STA !== undefined) stream.subscribed = parseInt(msg.STA, 16) === 1;
-            if (stream.subscribed && msg.ARG && typeof msg.ARG.LOG === 'string') showChunk(msg.ARG, stream);
+            const status = String(msg.STA).toLowerCase();
+            if (status === NO_HANDLER) setState('Прошивка без журнала', false);
+            if (status === NO_MEM) ws.close();
+            if (!msg.ARG || typeof msg.ARG.LOG !== 'string') return;
+            const isHistory = msg.SID !== undefined;
+            if (isHistory) {
+                stream.next = msg.ARG.POS;
+                showChunk(msg.ARG, stream);
+                stream.beforeHistory.forEach(arg => showChunk(arg, stream));
+                stream.beforeHistory = null;
+            } else if (stream.beforeHistory) {
+                stream.beforeHistory.push(msg.ARG);
+            } else {
+                showChunk(msg.ARG, stream);
+            }
         };
     }
 
