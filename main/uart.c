@@ -47,6 +47,9 @@ ASSERRT_STRUCTURE_CAST(gw_uart_private_t, gw_uart_t, GW_UART_PRIVATE_SIZE, "uart
  * задача приёма. */
 #define UART_ECHO_GIVE_UP_US   50000
 
+#define UART_RX_FULL_THRESHOLD 32
+#define UART_EVENT_QUEUE_LEN   40
+
 static volatile uint32_t uart_echo_pending[3];
 static volatile int64_t  uart_echo_deadline_us[3];
 
@@ -395,13 +398,17 @@ uint8_t gw_uart_init(void *desc, gw_uart_port_t port, uint32_t buffer_size) {
         gpio_pullup_en((gpio_num_t)rxp);
     /* Приём и передача — РАЗНЫЕ кольца: размер приёма задаёт вызывающий (наш
      * накопитель кадра), размер передачи фиксирован (см. uart.h). */
-    result = result && (uart_driver_install(port, buffer_size, GW_UART_TX_RING, 10,
+    result = result && (uart_driver_install(port, buffer_size, GW_UART_TX_RING,
+                                            UART_EVENT_QUEUE_LEN,
                                             &uart->uart_queue, 0) == ESP_OK);
     result = result && (uart_set_mode(uart->port, uart_mode_idf((gw_uart_mode_t)uart->mode)) == ESP_OK);
     /* Порог «линия молчит» — таймаут приёма драйвера: по нему приходит признак
      * конца кадра (см. gw_uart_event_data_t::b_end). */
     result = result && (uart_set_rx_timeout(uart->port,
                         uart_idle_symbols(uart_idle_chars[uart->port])) == ESP_OK);
+    result = result && (uart_set_rx_full_threshold(uart->port, UART_RX_FULL_THRESHOLD) == ESP_OK);
+    if (result)
+        uart_set_always_rx_timeout(uart->port, true);
     /* Стек задачи приёма: она только копирует принятое в кольцо сервиса и
      * поднимает событие — 3072 хватает с запасом.
      *
