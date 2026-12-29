@@ -1,8 +1,7 @@
 #include "apih_sys_internal.h"
 #include "cpu_load.h"
 
-static uint8_t sys_tasks_handler(void *call, void **context, uint8_t *data, uint32_t data_len)
-{
+static uint8_t sys_tasks_handler(void *call, void **context, uint8_t *data, uint32_t data_len) {
     static cpu_load_task_t tasks[PLATFORM_TASKS_MAX];
     uint32_t age_ms;
     uint32_t count;
@@ -32,8 +31,7 @@ static uint8_t sys_tasks_handler(void *call, void **context, uint8_t *data, uint
     return HDL_FALSE;
 }
 
-esp_err_t apih_tasks_run(app_context_t *app)
-{
+esp_err_t apih_tasks_run(app_context_t *app) {
     uint8_t ok;
 
     ok = register_service(app->api_ap, sys_tasks_handler, ESP_WS_API_SYS_TASKS, NULL);

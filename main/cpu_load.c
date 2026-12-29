@@ -16,13 +16,11 @@ static run_time_mark_t marks[PLATFORM_TASKS_MAX];
 static uint32_t marks_count;
 static uint32_t marked_at_us;
 
-static uint32_t now_ms(void)
-{
+static uint32_t now_ms(void) {
     return platform_ticks_to_ms(platform_tick());
 }
 
-static uint32_t run_time_at_previous_sample(uint32_t id)
-{
+static uint32_t run_time_at_previous_sample(uint32_t id) {
     uint32_t i;
 
     for (i = 0; i < marks_count; i++) {
@@ -32,24 +30,21 @@ static uint32_t run_time_at_previous_sample(uint32_t id)
     return 0;
 }
 
-static uint32_t permille(uint32_t part_us, uint32_t whole_us)
-{
+static uint32_t permille(uint32_t part_us, uint32_t whole_us) {
     uint64_t value = (uint64_t)part_us * CPU_LOAD_FULL_PERMILLE / whole_us;
 
     return (value > CPU_LOAD_FULL_PERMILLE) ? CPU_LOAD_FULL_PERMILLE
                                             : (uint32_t)value;
 }
 
-void cpu_load_init(void)
-{
+void cpu_load_init(void) {
     lock = platform_mutex_create();
     loads_count = 0;
     marks_count = 0;
     marked_at_us = 0;
 }
 
-void cpu_load_sample(void)
-{
+void cpu_load_sample(void) {
     static platform_task_info_t tasks[PLATFORM_TASKS_MAX];
     uint32_t time_us;
     uint32_t elapsed_us;
@@ -81,8 +76,7 @@ void cpu_load_sample(void)
     marked_at_us = time_us;
 }
 
-uint32_t cpu_load_get(cpu_load_task_t *out, uint32_t max, uint32_t *age_ms)
-{
+uint32_t cpu_load_get(cpu_load_task_t *out, uint32_t max, uint32_t *age_ms) {
     uint32_t count;
 
     platform_mutex_take(lock, PLATFORM_WAIT_FOREVER);
