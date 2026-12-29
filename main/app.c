@@ -150,7 +150,8 @@ static void register_pages(web_server_t *srv) {
  * Печатаем, что реально доступно по HTTP: страницы LittleFS (каталоги — вглубь,
  * поэтому видны и /terminal/index.html), вшитая страница конфигурации и
  * псевдоним /modbus. Список собирается с файловой системы, а не из константы:
- * файлы можно менять файловым менеджером без перепрошивки. */
+ * файлы можно менять файловым менеджером без перепрошивки. Это пользовательский
+ * список, а не отладочный лог, поэтому он печатается и в консоль. */
 static void log_html_files(const char *dir) {
     DIR *d;
     struct dirent *entry;
@@ -171,13 +172,13 @@ static void log_html_files(const char *dir) {
             continue;
         }
         if (strstr(entry->d_name, ".html") != NULL)
-            LOGI("app", "  http://<ip>%s", path + sizeof("/lfs") - 1);
+            ESP_LOGI("app", "  http://<ip>%s", path + sizeof("/lfs") - 1);
     }
     closedir(d);
 }
 
 static void log_web_resources(void) {
-    LOGI("app", "Web pages:");
+    ESP_LOGI("app", "Web pages:");
     log_html_files("/lfs");
 }
 
