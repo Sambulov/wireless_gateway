@@ -43,6 +43,19 @@ void platform_task_create(void (*fn)(void *), const char *name,
                         uint32_t stack_words, void *arg, int priority);
 void platform_task_self_delete(void);
 
+#define PLATFORM_TASK_NAME_SIZE 16
+#define PLATFORM_TASKS_MAX      32
+
+typedef struct {
+    uint32_t unique_id;
+    char     name[PLATFORM_TASK_NAME_SIZE];
+    uint32_t priority;
+    uint32_t run_time_us;
+    uint32_t min_free_stack;
+} platform_task_info_t;
+
+uint32_t platform_task_list(platform_task_info_t *out, uint32_t max, uint32_t *time_us);
+
 /* Log */
 void platform_log_i(const char *tag, const char *fmt, ...);
 /* Подробные логи уровня debug: на каждый пакет их слишком много для

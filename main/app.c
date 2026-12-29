@@ -2,6 +2,7 @@
  * порождённые ими транспорты, ядра API и сервисы. */
 
 #include "app.h"
+#include "cpu_load.h"
 #include "platform.h"
 #include "driver/gpio.h"
 #include "esp_timer.h"
@@ -109,9 +110,9 @@ static void api_worker_task(void *param)
     }
 }
 
-#define SERVICE_TASK_PRIO       0
+#define SERVICE_TASK_PRIO       7
 #define SERVICE_TASK_STACK      3072
-#define SERVICE_TASK_PERIOD_MS  1000
+#define SERVICE_TASK_PERIOD_MS  5000
 
 static void service_log_status(void)
 {
@@ -126,6 +127,7 @@ static void service_task(void *param)
     (void)param;
 
     for (;;) {
+        cpu_load_sample();
         service_log_status();
         platform_delay_ms(SERVICE_TASK_PERIOD_MS);
     }
@@ -324,6 +326,8 @@ void app_main(void)
         platform_task_create(api_worker_task, "api_work", 8192, &app_context, 5);
 
     LOGI(TAG, "Run");
+
+    cpu_load_init();
 
     /* Сервисы регистрируют свои FID на конкретных ядрах (app.api_ap/app.api_sta).
      * Если ядро не поднялось, регистрировать некуда — задачи сервисов не

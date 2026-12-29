@@ -40,6 +40,7 @@ esp_err_t api_sys_run(app_context_t *app) {
     uint8_t ok = 1;
     ok &= (apih_wifi_run(app)   == ESP_OK);
     ok &= (apih_device_run(app) == ESP_OK);
+    ok &= (apih_tasks_run(app)  == ESP_OK);
     ok &= (apih_files_run(app)  == ESP_OK);
     ok &= (apih_fw_run(app)     == ESP_OK);
 
@@ -53,7 +54,7 @@ esp_err_t api_sys_run(app_context_t *app) {
     if (!ok) return ESP_FAIL;
 
     LOGI(TAG, "System API ready (echo, wifi.sta, wifi.ap, wifi.mac, wifi.scan, "
-                  "sys.info, sys.reboot, sys.files, sys.file.write/delete/rename, sys.net, "
+                  "sys.info, sys.tasks, sys.reboot, sys.files, sys.file.write/delete/rename, sys.net, "
                   "sys.fw.begin/write/end/abort)");
     return ESP_OK;
 }

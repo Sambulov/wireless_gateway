@@ -10,6 +10,7 @@
  * «система» и «платформа» — один и тот же стаб, как в прошивке (main/app.c
  * собирает api_system_t из platform.h). */
 #include "api.h"
+#include "platform.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,6 +60,7 @@ uint32_t system_stub_last_delay(void);
  * служба прошивки перезагружается в принятый образ). Перезагрузки не
  * происходит — считается вызов. */
 uint32_t system_stub_restart_count(void);
+void     system_stub_set_tasks(const platform_task_info_t *tasks, uint32_t count, uint32_t time_us);
 
 #ifdef __cplusplus
 }

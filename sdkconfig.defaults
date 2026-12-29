@@ -72,6 +72,7 @@ CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 # Такт ядра — 1 мс (API_WORK_PERIOD_MS в api.h): при 100 Гц по умолчанию
 # pdMS_TO_TICKS(1) == 0, задача такта не спит вовсе и душит IDLE0 до watchdog.
 CONFIG_FREERTOS_HZ=1000
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 # На плате стоит флешка Boya: без этого драйвера IDF работает через generic и
 # предупреждает в каждой загрузке.
 CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y

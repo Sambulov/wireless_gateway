@@ -173,6 +173,23 @@ void platform_task_create(void (*fn)(void *), const char *name,
 
 void platform_task_self_delete(void) {}
 
+static platform_task_info_t stub_tasks[PLATFORM_TASKS_MAX];
+static uint32_t stub_tasks_count;
+static uint32_t stub_tasks_time_us;
+
+void system_stub_set_tasks(const platform_task_info_t *tasks, uint32_t count, uint32_t time_us) {
+    memcpy(stub_tasks, tasks, count * sizeof(*tasks));
+    stub_tasks_count   = count;
+    stub_tasks_time_us = time_us;
+}
+
+uint32_t platform_task_list(platform_task_info_t *out, uint32_t max, uint32_t *time_us) {
+    if (stub_tasks_count > max) return 0;
+    memcpy(out, stub_tasks, stub_tasks_count * sizeof(*out));
+    *time_us = stub_tasks_time_us;
+    return stub_tasks_count;
+}
+
 int system_stub_task_created_count(void) { return stub_task_created_count; }
 
 /* ── Log ──────────────────────────────────────────────────────────────── */
@@ -262,4 +279,6 @@ void system_stub_reset(void) {
     stub_mutex_alive        = 0;
     stub_mutex_held         = 0;
     stub_restart_count      = 0;
+    stub_tasks_count        = 0;
+    stub_tasks_time_us      = 0;
 }

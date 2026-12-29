@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include <esp_ipc.h>
 #include <esp_log.h>
 
 platform_mutex_t platform_mutex_create(void) {
@@ -63,6 +64,31 @@ void platform_task_create(void (*fn)(void *), const char *name,
 
 void platform_task_self_delete(void) {
     vTaskDelete(NULL);
+}
+
+static void ipc_nop(void *arg) {
+    (void)arg;
+}
+
+static void switch_context_to_update_run_times(void) {
+    for (uint32_t core = 0; core < portNUM_PROCESSORS; core++)
+        esp_ipc_call_blocking(core, ipc_nop, NULL);
+}
+
+uint32_t platform_task_list(platform_task_info_t *out, uint32_t max, uint32_t *time_us) {
+    static TaskStatus_t status[PLATFORM_TASKS_MAX];
+    if (max > PLATFORM_TASKS_MAX) max = PLATFORM_TASKS_MAX;
+
+    switch_context_to_update_run_times();
+    uint32_t count = uxTaskGetSystemState(status, max, time_us);
+    for (uint32_t i = 0; i < count; i++) {
+        out[i].unique_id = status[i].xTaskNumber;
+        snprintf(out[i].name, sizeof(out[i].name), "%s", status[i].pcTaskName);
+        out[i].priority = status[i].uxBasePriority;
+        out[i].run_time_us = status[i].ulRunTimeCounter;
+        out[i].min_free_stack = status[i].usStackHighWaterMark;
+    }
+    return count;
 }
 
 static void platform_log_write(esp_log_level_t level, const char *tag, const char *fmt, va_list args) {
