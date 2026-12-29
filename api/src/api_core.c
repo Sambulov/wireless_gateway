@@ -678,8 +678,8 @@ static uint8_t api_group_send(api_private_t *core, const char *fid, api_frame_bu
         api_group_send_action(item, &g);
         item = next;
     }
-    api_unlock(core);
     api_buffer_release(fb);               /* получатели держат свои ссылки */
+    api_unlock(core);
     return g.sent ? HDL_TRUE : HDL_FALSE;
 }
 
