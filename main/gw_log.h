@@ -19,7 +19,7 @@
 #endif
 
 #ifndef GW_LOG_APP
-#define GW_LOG_APP GW_LOG_ALL
+#define GW_LOG_APP 1
 #endif
 #ifndef GW_LOG_UART
 #define GW_LOG_UART GW_LOG_ALL
